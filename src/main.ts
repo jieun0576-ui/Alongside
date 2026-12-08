@@ -411,7 +411,7 @@ sitButton.onclick = () => {
   setGoal(me, { x: me.body.position.x, z: WALK.minZ, s: 2 });
   send({ t: 'move', ...me.goal });
 };
-tools.append(sitButton, stoneButton, boatButton);
+tools.append(sitButton, boatButton, stoneButton); // the boat keeps the middle spot (Hoon's pick)
 document.body.append(palette, tools, arrow);
 
 let nearWater = false;
