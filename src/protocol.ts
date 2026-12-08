@@ -7,6 +7,13 @@
 export const BOARDWALK = { minZ: -3, maxZ: 2 };
 export const GRASS = { minZ: 2, maxZ: 50 }; // the park; Queens Quay runs behind it
 export const BEACH = { minX: 5, maxX: 45, minZ: 8, maxZ: 38 }; // Sugar Beach, 40 x 30 m of sand
+// The plaza in the beach's inland east corner: a quarter circle bulging into the sand, plus a strip on two sides.
+// Its campfire is at PLAZA.
+export const PLAZA = { x: 40.5, z: 35.5, r: 10 };
+export const inPlaza = (x: number, z: number) =>
+  (x > BEACH.maxX - PLAZA.r - 3 && x < BEACH.maxX + 4 && z > BEACH.maxZ && z < BEACH.maxZ + 6) ||
+  (x > BEACH.maxX && x < BEACH.maxX + 4 && z > BEACH.maxZ - PLAZA.r && z < BEACH.maxZ + 6) ||
+  Math.hypot(x - BEACH.maxX, z - BEACH.maxZ) < PLAZA.r;
 // Where people can walk: everything, kept half a metre in from the edges.
 export const WALK = { minX: -58, maxX: 58, minZ: BOARDWALK.minZ + 0.5, maxZ: GRASS.maxZ - 0.5 };
 // Where stones can land: the lake in front of the boardwalk.
@@ -36,6 +43,13 @@ export function effort(spread: number, was: Effort): Effort {
   const next = Math.min(3, Math.floor(raw)) as Effort;
   return next !== was && Math.abs(raw - Math.max(next, was)) < 0.15 ? was : next;
 }
+// Tree planting: anyone can plant in the park inside the trail loop. 40 trees in all; the 41st takes the oldest's place.
+export const MAX_TREES = 40;
+export const PLANT_EVERY_MS = 3_000;
+export const TREE_GROW_S = 180; // a sapling becomes a full-grown tree in 3 minutes
+// Sand doodles: lines drawn on the beach, wiped away where anyone walks over them.
+export const MAX_DOODLE = 1500; // line pieces kept; the oldest go first
+export const WIPE_M = 0.45; // a walker wipes lines this close to their path
 export const AWAY_MS = 60_000; // a runner who loses connection keeps their place this long
 // The characters you can be, by number (files in public/characters).
 export const CHARACTERS = ['female', 'knight', 'male', 'worker', 'zombie'];
@@ -46,6 +60,8 @@ export const BOAT_COLOURS = ['#f2c6c2', '#f6dfa4', '#bfe0c5', '#b9d4ee', '#d8c8e
 // Where someone is heading, and whether they sit down when they get there: 1 on a bench or a beach chair.
 export type Pose = { x: number; z: number; s: 0 | 1 };
 export type Person = Pose & { id: string; k: number }; // k: which character they chose
+// A planted tree: age in seconds when sent; n: its id (when it was planted, ms since 1970).
+export type Tree = { x: number; z: number; age: number; n: number };
 // age in seconds when sent; n: the boat's id; f = 1 once a stone has turned it into a paper flower.
 export type Boat = { x: number; c: number; age: number; n: number; f?: 1 };
 
@@ -65,10 +81,15 @@ export type ClientMsg =
   | { t: 'start'; d: number } // host only: start a run of d minutes with whoever joined
   | { t: 'motion'; m: Effort } // how hard my phone is shaking: 0 resting, 1 to 3 faster and faster
   | { t: 'quit' } // leave my run early
-  | { t: 'look'; k: number }; // I'm this character
+  | { t: 'look'; k: number } // I'm this character
+  | { t: 'plant'; x: number; z: number } // plant a sapling here
+  | { t: 'draw'; p: number[] }; // a line on the sand through x0, z0, x1, z1, ...
 
 export type ServerMsg =
-  | { t: 'welcome'; id: string; others: Person[]; boats: Boat[]; runners: Runner[]; thumbs: Thumb[] }
+  // doodle: the lines on the sand as x0, z0, x1, z1 for each piece.
+  | { t: 'welcome'; id: string; others: Person[]; boats: Boat[]; runners: Runner[]; thumbs: Thumb[]; trees: Tree[]; doodle: number[] }
+  | { t: 'tree'; tr: Tree }
+  | { t: 'draw'; p: number[] } // someone drew a line (same shape as the phone sends)
   | ({ t: 'join' } & Person)
   | ({ t: 'move' } & Person)
   | { t: 'leave'; id: string }
@@ -93,7 +114,12 @@ export function inLake(x: number, z: number) {
   return x >= LAKE.minX && x <= LAKE.maxX && z >= LAKE.minZ && z <= LAKE.maxZ;
 }
 
-const num = (v: unknown): v is number => typeof v === 'number';
+// Doodles only on the sand, kept a little in from its edges and off the plaza.
+export function onSand(x: number, z: number) {
+  return x > BEACH.minX + 0.5 && x < BEACH.maxX - 0.5 && z > BEACH.minZ + 0.5 && z < BEACH.maxZ - 0.5 && !inPlaza(x, z);
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const cm = (v: number) => Math.round(v * 100) / 100;
 // Ids are the server's own random UUIDs.
 export const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v);
@@ -140,6 +166,34 @@ TRAIL_PATH.forEach((p, i) => along.push(i ? along[i - 1] + Math.hypot(p.x - TRAI
 export const TRAIL_LEN = along[along.length - 1]; // about 290 m a lap
 export const TRAIL_WIDTH = 3;
 
+// Inside the trail loop (even-odd rule over its points).
+export function insideLoop(x: number, z: number) {
+  let inside = false;
+  for (let i = 0, j = TRAIL_PATH.length - 1; i < TRAIL_PATH.length; j = i++) {
+    const a = TRAIL_PATH[i], b = TRAIL_PATH[j];
+    if (a.z > z !== b.z > z && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
+  }
+  return inside;
+}
+// Where a tree can grow: the lawn inside the loop, clear of the track, the beach and the plaza.
+export function canPlant(x: number, z: number) {
+  if (!insideLoop(x, z) || inPlaza(x, z)) return false;
+  if (x > BEACH.minX - 1.5 && x < BEACH.maxX + 1.5 && z > BEACH.minZ - 1.5 && z < BEACH.maxZ + 1.5) return false;
+  return TRAIL_PATH.every((p) => Math.hypot(p.x - x, p.z - z) > TRAIL_WIDTH / 2 + 1);
+}
+
+// Line pieces (x0, z0, x1, z1, ...) with none within WIPE_M of the walk from (ax, az) to (bx, bz).
+export function wipe(pieces: number[], ax: number, az: number, bx: number, bz: number) {
+  const out: number[] = [];
+  const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
+  for (let i = 0; i < pieces.length; i += 4) {
+    const mx = (pieces[i] + pieces[i + 2]) / 2, mz = (pieces[i + 1] + pieces[i + 3]) / 2;
+    const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (mz - az) * dz) / len2));
+    if (Math.hypot(ax + dx * t - mx, az + dz * t - mz) >= WIPE_M) out.push(pieces[i], pieces[i + 1], pieces[i + 2], pieces[i + 3]);
+  }
+  return out;
+}
+
 // Metres run -> where on the loop. Pairs run side by side: lane 0 on the inside of the lane line, lane 1 outside.
 export function trailSpot(d: number, lane: number) {
   const s = ((d % TRAIL_LEN) + TRAIL_LEN) % TRAIL_LEN;
@@ -158,7 +212,7 @@ export function trailSpot(d: number, lane: number) {
 
 // The only messages a phone may send. Anything else, or any extra field, is dropped.
 export function parseClient(raw: unknown): ClientMsg | null {
-  if (typeof raw !== 'string' || raw.length > 100) return null;
+  if (typeof raw !== 'string' || raw.length > 400) return null; // room for a short line on the sand
   let m: unknown;
   try {
     m = JSON.parse(raw);
@@ -179,6 +233,17 @@ export function parseClient(raw: unknown): ClientMsg | null {
   const e = (m as Record<string, unknown>).m;
   if (t === 'motion' && (e === 0 || e === 1 || e === 2 || e === 3)) return { t, m: e };
   if (t === 'quit') return { t };
+  if (t === 'plant' && num(x) && num(z) && canPlant(x, z)) return { t, x: cm(x), z: cm(z) };
+  // A line: 2 to 16 points, all on the sand, each within 1.5 m of the one before.
+  const p = (m as Record<string, unknown>).p;
+  if (t === 'draw' && Array.isArray(p) && p.length >= 4 && p.length <= 32 && p.length % 2 === 0 && p.every(num)) {
+    const q = (p as number[]).map(cm);
+    for (let i = 0; i < q.length; i += 2) {
+      if (!onSand(q[i], q[i + 1])) return null;
+      if (i && Math.hypot(q[i] - q[i - 2], q[i + 1] - q[i - 1]) > 1.5) return null;
+    }
+    return { t, p: q };
+  }
   const k = (m as Record<string, unknown>).k;
   if (t === 'look' && Number.isInteger(k) && (k as number) >= 0 && (k as number) < CHARACTERS.length) {
     return { t, k: k as number };

@@ -5,11 +5,11 @@ import {
   type Material, type Scene,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BEACH, BOARDWALK, GRASS, TRAIL_PATH, TRAIL_WIDTH } from './protocol';
+import { BEACH, BOARDWALK, GRASS, MAX_TREES, PLAZA, TRAIL_PATH, TRAIL_WIDTH, TREE_GROW_S, inPlaza, insideLoop } from './protocol';
 
 // Toronto's Harbourfront around Sugar Beach, in a soft, detailed low-poly style: a plank boardwalk with a
 // granite edge and street lights, wave benches, a rubber running track looping through a lawn with flowers,
-// street maples, the pink-and-white sand of Sugar Beach with its umbrellas and Muskoka chairs, a lantern-ring plaza,
+// street maples, the pink-and-white sand of Sugar Beach with its umbrellas and Muskoka chairs, a campfire plaza,
 // Queens Quay and its towers behind, and the islands across the water.
 // Only for looks, apart from `seats`: taps land on the ground boxes in world.ts.
 // shortcut: hand-placed shapes; Hoon's OpenStreetMap model can replace this later.
@@ -135,12 +135,7 @@ function nearTrail(x: number, z: number, r: number) { // r up to CELL
 }
 const onBeach = (x: number, z: number, pad = 0) =>
   x > BEACH.minX - pad && x < BEACH.maxX + pad && z > BEACH.minZ - pad && z < BEACH.maxZ + pad;
-// The plaza: dark stone tucked into the inland east corner of the beach, its curved edge facing the sand.
-const PLAZA_R = 10;
-const inPlaza = (x: number, z: number) =>
-  (x > BEACH.maxX - PLAZA_R - 3 && x < BEACH.maxX + 4 && z > BEACH.maxZ && z < BEACH.maxZ + 6) ||
-  (x > BEACH.maxX && x < BEACH.maxX + 4 && z > BEACH.maxZ - PLAZA_R && z < BEACH.maxZ + 6) ||
-  Math.hypot(x - BEACH.maxX, z - BEACH.maxZ) < PLAZA_R;
+const PLAZA_R = PLAZA.r;
 
 // ---- the models (Hoon's picks from the design sheet: 1C, 2C, 3B, 4B, 5A, 6B, 7C) ----
 
@@ -216,10 +211,10 @@ function tuft() {
   return m;
 }
 
-// The plaza (Hoon's pick M3, "Lantern ring"): lawn flush with the park, a round gravel clearing with pastel
-// floor cushions in the middle, a ring of tall glowing paper lanterns around it, and soft grass hills outside.
+// The plaza: lawn flush with the park, a round gravel clearing with a campfire in the middle and log seats
+// around it, and soft grass hills outside.
 // shortcut: the hills are only scenery; avatars walk through them at ground height.
-const PLAZA_X = 40.5, PLAZA_Z = 35.5;
+const PLAZA_X = PLAZA.x, PLAZA_Z = PLAZA.z;
 function plaza() {
   const g = new Group();
   const ring = (n: number, r: number, rx: number, a0: number): Spot[] =>
@@ -228,12 +223,20 @@ function plaza() {
     lambert({ map: tex('#ddd3c4', 16, [1, 1], specks(['#c8bba8', '#efe7dc', '#b9ab97'], 2500)) }));
   gravel.position.set(PLAZA_X, 0.02, PLAZA_Z); // above the sand's fading band
   g.add(gravel);
-  const lamps = ring(8, 3.8, 3.8, 0.4).map((q) => ({ ...q, y: 0.02 }));
-  g.add(many(new CylinderGeometry(0.03, 0.04, 2.2, 6).translate(0, 1.1, 0), lambert({ color: '#3f3d3b' }), lamps));
-  g.add(many(new SphereGeometry(0.3, 12, 8).scale(1, 1.3, 1), new MeshBasicMaterial({ color: '#ffe3a8' }), lamps.map((q) => ({ ...q, y: 2.41 }))));
-  const cols = ['#f2a2c4', '#f6dfa4', '#b9d4ee', '#d8c8ec', '#fbfaf6'].map((c) => new Color(c));
-  const cushions = [...ring(6, 1.8, 1.8, 0.2), { x: PLAZA_X, z: PLAZA_Z }].map((q, i) => ({ ...q, y: 0.02, r: i }));
-  g.add(many(new CylinderGeometry(0.45, 0.45, 0.2, 14).translate(0, 0.1, 0), lambert({ color: '#ffffff' }), cushions, (i) => cols[i % cols.length]));
+  // The campfire: a ring of stones, a teepee of logs, and flames that glow without needing lights on.
+  const stones = Array.from({ length: 11 }, (_, i) => { const a = (i / 11) * Math.PI * 2; return { x: PLAZA_X + Math.cos(a) * 0.75, y: 0.08, z: PLAZA_Z + Math.sin(a) * 0.75, s: 0.8 + (i % 3) * 0.15, r: i }; });
+  g.add(many(new DodecahedronGeometry(0.16, 0).scale(1, 0.7, 1), lambert({ color: '#8a8580', flatShading: true }), stones));
+  const bark = lambert({ color: '#6b4a32' });
+  g.add(many(new CylinderGeometry(0.06, 0.07, 1, 6).translate(0, 0.5, 0).rotateX(0.45), bark, [0, 1, 2, 3, 4].map((i) => ({ x: PLAZA_X, y: 0.02, z: PLAZA_Z, r: (i / 5) * Math.PI * 2 }))));
+  g.add(new Mesh(new CircleGeometry(0.55, 20).rotateX(-Math.PI / 2), new MeshBasicMaterial({ color: '#ff8a3c' })).translateX(PLAZA_X).translateY(0.03).translateZ(PLAZA_Z));
+  for (const [h, r, c, dx, dz] of [[1.0, 0.32, '#ff7a2e', 0, 0], [0.7, 0.2, '#ffb347', 0.12, 0.08], [0.55, 0.16, '#ffe08a', -0.1, -0.06]] as const) {
+    g.add(new Mesh(new ConeGeometry(r, h, 7).translate(0, h / 2, 0), new MeshBasicMaterial({ color: c, transparent: true, opacity: 0.85 })).translateX(PLAZA_X + dx).translateY(0.05).translateZ(PLAZA_Z + dz));
+  }
+  // Log seats around the fire, lying along the circle.
+  const logs = ring(6, 2.6, 2.6, 0.3).map((q, i) => ({ ...q, y: 0.2, r: -((0.3 + (i / 6) * Math.PI * 2) + Math.PI / 2) }));
+  const logSeats = many(new CylinderGeometry(0.22, 0.22, 1.6, 10).rotateZ(Math.PI / 2), bark, logs);
+  logSeats.userData.spots = logs.map((q) => ({ x: q.x, z: q.z }));
+  g.add(many(new CylinderGeometry(0.2, 0.2, 1.61, 10).rotateZ(Math.PI / 2), lambert({ color: '#c9a77c' }), logs.map((q) => ({ ...q, s: 1 })))); // pale cut ends
   // Grass hills around the clearing, only where a whole hill fits inside the plaza.
   const hills = ring(6, 6.6, 7.2, 0.6).filter((q) => inPlaza(q.x, q.z) && inPlaza(q.x + 2, q.z) && inPlaza(q.x - 2, q.z));
   const lawn = lambert({ map: tex('#86a466', 12, [1, 1], specks(['#76935a', '#99b47a'], 900)) });
@@ -244,7 +247,7 @@ function plaza() {
     blades.push({ x: m.x + Math.cos(a) * d * 2.4, z: m.z + Math.sin(a) * d * 2, y: Math.sqrt(1 - d * d) * 0.8, r: br() * 6 });
   }
   g.add(many(tuft(), lambert({ color: '#7a9460', side: DoubleSide }), blades));
-  return g;
+  return { g, logSeats, logs };
 }
 
 export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
@@ -301,6 +304,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   start.rotation.y = -Math.atan2(s1.z - s0.z, s1.x - s0.x);
   add(start);
 
+  let sandMesh: Mesh | undefined;
   // 7C Sugar Beach: pale pink-white sand, gently uneven, with a few trails of footprints and rake lines at the back.
   {
     const w = BEACH.maxX - BEACH.minX, d = BEACH.maxZ - BEACH.minZ;
@@ -333,6 +337,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     g.computeVertexNormals();
     const sandTex = tex('#f1ddd1', 10, [w / 4, d / 4], specks(['#e2c6b6', '#f8e8de', '#d9b8a6'], 1500));
     const sand = new Mesh(g, lambert({ map: sandTex }));
+    sandMesh = sand;
     sand.position.set((BEACH.minX + BEACH.maxX) / 2, 0.09, (BEACH.minZ + BEACH.maxZ) / 2); // high enough that no dip shows the grass
     add(sand);
     // Around the sand, a ragged band about 2 m wide where it thins out into the grass: sand-coloured, fading to clear.
@@ -377,7 +382,8 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     add(fringe);
   }
 
-  add(plaza());
+  const fire = plaza();
+  add(fire.g);
 
   // About 30 pink umbrellas in loose rows, two Muskoka chairs under each, facing the lake.
   const umbs: Spot[] = [], chairSpots: Spot[] = [];
@@ -397,8 +403,19 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   const seats = new Group();
   benches.userData.spots = benchSpots;
   chairs.userData.spots = chairSpots;
-  seats.add(benches, chairs);
+  seats.add(benches, chairs, fire.logSeats);
   scene.add(seats);
+
+  // Things nobody walks through: circles (x, z, radius) around poles, benches, chairs, logs and the fire.
+  const blockers: { x: number; z: number; r: number }[] = [{ x: PLAZA_X, z: PLAZA_Z, r: 1 }];
+  for (const l of lights) blockers.push({ x: l.x, z: l.z, r: 0.25 });
+  for (const u of umbs) blockers.push({ x: u.x, z: u.z, r: 0.2 });
+  for (const b of benchSpots) for (const dx of [-1.5, -0.5, 0.5, 1.5]) blockers.push({ x: b.x + dx, z: b.z, r: 0.45 });
+  for (const c of chairSpots) blockers.push({ x: c.x, z: c.z, r: 0.45 });
+  for (const l of fire.logs) {
+    const a = l.r!; // the log lies along its local x
+    for (const k of [-0.45, 0.45]) blockers.push({ x: l.x + Math.cos(a) * k, z: l.z - Math.sin(a) * k, r: 0.35 });
+  }
 
   // Street maples across the lawn, clear of the track, the beach and the plaza.
   const trees: { x: number; z: number; s: number; r: number; now: number }[] = [];
@@ -407,6 +424,15 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     if (onBeach(x, z, 2) || inPlaza(x, z) || nearTrail(x, z, 3.2) || trees.some((t) => Math.hypot(t.x - x, t.z - z) < 3)) continue;
     trees.push({ x, z, s: 0.85 + rand() * 0.4, r: rand() * Math.PI * 2, now: 1 });
   }
+  // The park inside the loop starts with no trees: people plant them. Its last MAX_TREES slots are for those.
+  const wild = trees.filter((t) => !insideLoop(t.x, t.z));
+  trees.length = 0;
+  trees.push(...wild);
+  const firstSlot = trees.length;
+  for (let i = 0; i < MAX_TREES; i++) trees.push({ x: 0, z: -100, s: 0, r: i * 2.4, now: 1 });
+  // Planted trees, oldest first: slot in the tree mesh, planted at (performance.now() ms), id.
+  const planted: { slot: number; at: number; n: number }[] = [];
+  const placed = new Object3D();
   // Trees between the camera and you fade to see-through (they keep their size), so they never hide you.
   // Each tree has its own `fade`, read by the material to scale its alpha.
   const fade = new InstancedBufferAttribute(new Float32Array(trees.length).fill(1), 1);
@@ -482,6 +508,34 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
         changed = true;
       });
       if (changed) fade.needsUpdate = true;
+      // Saplings grow into full trees over TREE_GROW_S, easing in at the end.
+      const now = performance.now();
+      let grew = false;
+      for (const p of planted) {
+        const t = trees[p.slot], u = Math.min(1, (now - p.at) / 1000 / TREE_GROW_S);
+        const s = 0.12 + 0.88 * (1 - (1 - u) ** 2);
+        if (t.s === s) continue;
+        t.s = s;
+        placed.position.set(t.x, 0, t.z);
+        placed.rotation.set(0, t.r, 0);
+        placed.scale.setScalar(s);
+        placed.updateMatrix();
+        treeMesh.setMatrixAt(p.slot, placed.matrix);
+        grew = true;
+      }
+      if (grew) treeMesh.instanceMatrix.needsUpdate = true;
     },
+    // A tree planted `age` seconds ago. Past MAX_TREES, the oldest one goes.
+    plant(x: number, z: number, age: number, n: number) {
+      if (planted.some((p) => p.n === n)) return;
+      const used = new Set(planted.map((p) => p.slot));
+      let slot = firstSlot;
+      while (used.has(slot) && slot < firstSlot + MAX_TREES) slot++;
+      if (slot === firstSlot + MAX_TREES) slot = planted.shift()!.slot;
+      Object.assign(trees[slot], { x, z, s: -1, r: n % 6.28 });
+      planted.push({ slot, at: performance.now() - age * 1000, n });
+    },
+    blockers,
+    sand: sandMesh!,
   };
 }

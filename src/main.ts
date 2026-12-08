@@ -1,6 +1,8 @@
 import {
-  Group, Mesh, MeshBasicMaterial, Object3D, PerspectiveCamera, Raycaster, RingGeometry, Vector2, Vector3, WebGLRenderer,
+  Group, Mesh, MeshBasicMaterial, Object3D, PerspectiveCamera, Plane, Raycaster, RingGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three';
+import { sandDoodle } from './doodle';
+import { seatGlow } from './seatglow';
 import { buildWorld, clampToWalk } from './world';
 import { connect } from './net';
 import { lakeLife } from './lake';
@@ -17,7 +19,8 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
+  BOARDWALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, PLANT_EVERY_MS, PLAZA, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH,
+  canPlant, inLake, onSand, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -29,6 +32,8 @@ const life = lakeLife(scene);
 const gulls = seagulls(scene);
 const stones = stoneAim(scene);
 const camera = new PerspectiveCamera(55, 1, 0.1, 300);
+const doodle = sandDoodle(park.sand, scene);
+const glow = seatGlow(benches[0], scene);
 
 // Everyone, you included, is a character walking toward a goal and maybe sitting there.
 // body sits on the ground at their feet; the character model inside it arrives once loaded.
@@ -39,12 +44,16 @@ type Walker = {
   body: Group; k: number; look?: Look; away: boolean; seated: boolean;
   goal: Pose; arrived: boolean; run?: Runner & { at: number };
   hopUntil?: number; // performance.now() ms: hopping until then
+  best: number; stuck: number; // closest they've got to their goal, and seconds of walking since (to notice being stuck)
 };
 
 function sit(w: Walker, s: 0 | 1) {
   w.seated = s > 0;
   w.body.position.y = s ? SEAT_Y : 0;
-  if (s) w.body.rotation.y = Math.PI; // facing the lake
+  if (!s) return;
+  // On a log by the campfire you face the fire; everywhere else, the lake.
+  const p = w.body.position;
+  w.body.rotation.y = Math.hypot(p.x - PLAZA.x, p.z - PLAZA.z) < 4 ? Math.atan2(PLAZA.x - p.x, PLAZA.z - p.z) : Math.PI;
 }
 
 function addWalker(at: Pose, k: number): Walker {
@@ -52,7 +61,7 @@ function addWalker(at: Pose, k: number): Walker {
   body.position.set(at.x, 0, at.z);
   body.rotation.y = Math.PI; // facing the lake
   scene.add(body);
-  const w: Walker = { body, k: -1, away: false, seated: false, goal: at, arrived: true };
+  const w: Walker = { body, k: -1, away: false, seated: false, goal: at, arrived: true, best: 0, stuck: 0 };
   setLook(w, k);
   sit(w, at.s);
   return w;
@@ -80,6 +89,31 @@ function setGoal(w: Walker, goal: Pose) {
   sit(w, 0);
   w.goal = goal;
   w.arrived = false;
+  w.best = Infinity;
+}
+
+// Nobody walks through poles, benches, chairs, logs or the fire. A step into one slides along its edge instead,
+// turning toward the side the goal is on, so walking straight at it goes around it.
+const BODY_R = 0.25;
+function slide(w: Walker, ox: number, oz: number) {
+  const p = w.body.position;
+  for (const b of park.blockers) {
+    const r = b.r + BODY_R;
+    if ((p.x - b.x) ** 2 + (p.z - b.z) ** 2 >= r * r) continue;
+    if (w.goal.s && Math.hypot(w.goal.x - b.x, w.goal.z - b.z) < r) continue; // walking up to sit on this one
+    const od = Math.hypot(ox - b.x, oz - b.z) || 1e-6;
+    const nx = (ox - b.x) / od, nz = (oz - b.z) / od; // out from its middle
+    let mx = p.x - ox, mz = p.z - oz;
+    const into = mx * nx + mz * nz;
+    if (into >= 0) continue; // already stepping out (getting up from a seat, say)
+    const len = Math.hypot(mx, mz);
+    const side = (w.goal.x - ox) * -nz + (w.goal.z - oz) * nx >= 0 ? 1 : -1;
+    mx += -into * nx - nz * side * len * 0.5;
+    mz += -into * nz + nx * side * len * 0.5;
+    const k = len / (Math.hypot(mx, mz) || 1);
+    p.x = ox + mx * k;
+    p.z = oz + mz * k;
+  }
 }
 
 function step(w: Walker, dt: number) {
@@ -97,9 +131,18 @@ function step(w: Walker, dt: number) {
       w.arrived = true;
       if (w.goal.s) sit(w, w.goal.s);
     } else {
+      const ox = p.x, oz = p.z;
       p.x += (dx / dist) * stride;
       p.z += (dz / dist) * stride;
+      slide(w, ox, oz);
+      // shortcut: no path finding. Someone who gets no closer for 2 s (boxed in, or their goal is inside something) stops there.
+      if (dist < w.best - 0.05) [w.best, w.stuck] = [dist, 0];
+      else if ((w.stuck += dt) > 2) {
+        w.goal = { x: p.x, z: p.z, s: 0 };
+        w.arrived = true;
+      }
     }
+    doodle.wipeAt(p.x, p.z); // footsteps smooth the sand
   }
   if (!w.look) return;
   play(w.look, (w.hopUntil ?? 0) > performance.now() ? 'jump' : w.seated ? 'sit' : w.run ? (w.run.m ? 'sprint' : 'idle') : w.arrived ? 'idle' : 'walk');
@@ -191,6 +234,8 @@ const send = connect(
       myId = m.id;
       m.runners.forEach(setRunner);
       run.onWelcome(m.thumbs);
+      m.trees.forEach((t) => park.plant(t.x, t.z, t.age, t.n));
+      doodle.load(m.doodle);
       if (!boatsLoaded) m.boats.forEach(life.addBoat); // boats already afloat when you arrive
       else for (const b of m.boats) if (b.f) life.bloom(b.n, -10); // bloomed while you were away: already open
       boatsLoaded = true;
@@ -228,6 +273,10 @@ const send = connect(
         if (w.look) fade(w.look, false);
       }
       if (m.id === myId) endMyRun(m.f === 1);
+    } else if (m.t === 'tree') {
+      park.plant(m.tr.x, m.tr.z, m.tr.age, m.tr.n);
+    } else if (m.t === 'draw') {
+      doodle.line(m.p);
     } else if (m.t === 'boat') {
       life.addBoat(m.b);
       sound('boat');
@@ -304,13 +353,53 @@ const headOnScreen = () => onScreen(me.body.position, HEIGHT * 0.9);
 // Tap (not drag) picks where to go.
 const raycaster = new Raycaster();
 const down = new Vector2();
+// Sand doodles: while drawing, a finger dragged over the sand draws a line instead of walking.
+let drawing = false;
+const sandLevel = new Plane(new Vector3(0, 1, 0), -0.09);
+let stroke: number[] = []; // points drawn and not yet sent; its first point is the last one sent
+let sentAt = 0;
+function sandPoint(e: PointerEvent) {
+  raycaster.setFromCamera(new Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  const at = raycaster.ray.intersectPlane(sandLevel, new Vector3());
+  // Only on the sand, and around where you stand (the server allows 8 m).
+  return at && onSand(at.x, at.z) && Math.hypot(at.x - me.goal.x, at.z - me.goal.z) < 7.5 ? at : null;
+}
+function sendStroke() {
+  if (stroke.length >= 4) send({ t: 'draw', p: stroke.map((v) => Math.round(v * 100) / 100) });
+  stroke = stroke.slice(-2);
+  sentAt = performance.now();
+}
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!drawing || !stroke.length) return;
+  const at = sandPoint(e);
+  const [lx, lz] = stroke.slice(-2);
+  if (!at || Math.hypot(at.x - lx, at.z - lz) > 1.5) { // off the sand: the line ends here
+    sendStroke();
+    stroke = [];
+    return;
+  }
+  if (Math.hypot(at.x - lx, at.z - lz) < 0.15) return;
+  doodle.line([lx, lz, at.x, at.z]);
+  stroke.push(at.x, at.z);
+  if (stroke.length >= 32 || performance.now() - sentAt > 150) sendStroke();
+});
 renderer.domElement.addEventListener('pointerdown', (e) => {
   down.set(e.clientX, e.clientY);
+  if (drawing) {
+    const at = sandPoint(e);
+    stroke = at ? [at.x, at.z] : [];
+    sentAt = performance.now();
+  }
   const h = headOnScreen();
   swipeFromHead = aiming && Math.hypot(e.clientX - h.x, e.clientY - h.y) < 80;
 });
 renderer.domElement.addEventListener('pointerup', (e) => {
   if (swipeFromHead && down.y - e.clientY > 40) return throwStone();
+  if (drawing) {
+    sendStroke();
+    stroke = [];
+    return; // no walking while drawing
+  }
   if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) return;
   raycaster.setFromCamera(
     new Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1),
@@ -366,6 +455,38 @@ const button = (icon: string, label: string) => {
 };
 const stoneButton = button(ICONS.stone, 'Throw a stone');
 const boatButton = button(ICONS.boat, 'Release a boat');
+// In the park inside the trail and on the beach, the boat button's place holds planting or drawing instead.
+const plantButton = button(ICONS.plant, 'Plant a tree');
+const drawButton = button(ICONS.draw, 'Draw in the sand');
+// After a boat or a tree, the button waits: see-through, filling back up from the bottom to show how far along.
+function coolDown(b: HTMLButtonElement, ms: number) {
+  b.disabled = true;
+  const mask = 'linear-gradient(to top, #000 50%, #0003 50%) 0 0 / 100% 200%';
+  b.style.setProperty('mask', mask);
+  b.style.setProperty('-webkit-mask', mask);
+  const fill = [{ maskPosition: '0 0', webkitMaskPosition: '0 0' }, { maskPosition: '0 100%', webkitMaskPosition: '0 100%' }];
+  b.animate(fill, { duration: ms });
+  setTimeout(() => {
+    b.disabled = false;
+    b.style.removeProperty('mask');
+    b.style.removeProperty('-webkit-mask');
+  }, ms);
+}
+plantButton.onclick = () => {
+  // A step in front of you, or right where you stand if that's not lawn.
+  const p = me.body.position, a = me.body.rotation.y;
+  const ahead = { x: p.x + Math.sin(a), z: p.z + Math.cos(a) };
+  const at = canPlant(ahead.x, ahead.z) ? ahead : p;
+  send({ t: 'plant', x: Math.round(at.x * 100) / 100, z: Math.round(at.z * 100) / 100 }); // it grows when the room sends it back
+  coolDown(plantButton, PLANT_EVERY_MS);
+};
+drawButton.onclick = () => setDrawing(!drawing);
+function setDrawing(on: boolean) {
+  drawing = on;
+  stroke = [];
+  drawButton.innerHTML = on ? ICONS.done : ICONS.draw;
+  drawButton.ariaLabel = on ? 'Done' : 'Draw in the sand';
+}
 // While aiming, a white arrow keeps rising from your head: swipe up here to throw.
 const arrow = document.createElement('div');
 arrow.innerHTML = '<svg width="28" height="44" viewBox="0 0 28 44" fill="none" stroke="#fff" stroke-width="4" ' +
@@ -399,34 +520,31 @@ for (const [i, colour] of BOAT_COLOURS.entries()) {
     send({ t: 'boat', c: i }); // the boat appears when the room sends it back to everyone
     guide?.used();
     palette.style.display = 'none';
-    boatButton.disabled = true; // one boat per 10 s, same as the server allows
-    // While you wait, the button is see-through and fills back up from the bottom: the solid part shows how far along.
-    const mask = 'linear-gradient(to top, #000 50%, #0003 50%) 0 0 / 100% 200%';
-    boatButton.style.setProperty('mask', mask);
-    boatButton.style.setProperty('-webkit-mask', mask);
-    const fill = [{ maskPosition: '0 0', webkitMaskPosition: '0 0' }, { maskPosition: '0 100%', webkitMaskPosition: '0 100%' }];
-    boatButton.animate(fill, { duration: BOAT_EVERY_MS });
-    setTimeout(() => {
-      boatButton.disabled = false;
-      boatButton.style.removeProperty('mask');
-      boatButton.style.removeProperty('-webkit-mask');
-    }, BOAT_EVERY_MS);
+    coolDown(boatButton, BOAT_EVERY_MS); // one boat per 10 s, same as the server allows
   };
   palette.appendChild(dot);
 }
 boatButton.onclick = () => (palette.style.display = palette.style.display === 'flex' ? 'none' : 'flex');
-tools.append(boatButton, stoneButton);
+tools.append(boatButton, plantButton, drawButton, stoneButton);
 document.body.append(palette, tools, arrow);
 
 let nearWater = false;
+let place: 'water' | 'park' | 'beach' | null = null;
 function showTools() {
-  // No boats or stones during a run; a run that starts mid-aim puts the stone away.
+  // No boats, stones, trees or drawing during a run; a run that starts mid-aim or mid-drawing ends those.
   if (run.running && aiming) setAiming(false);
-  const near = !run.running && (aiming || (me.arrived && me.body.position.z <= NEAR_WATER_Z));
-  if (near === nearWater) return;
-  nearWater = near;
-  tools.style.display = near ? 'flex' : 'none';
-  if (!near) palette.style.display = 'none';
+  if (run.running && drawing) setDrawing(false);
+  const p = me.body.position, still = me.arrived && !run.running;
+  nearWater = !run.running && (aiming || (still && p.z <= NEAR_WATER_Z));
+  const now = nearWater ? 'water' : drawing || (still && onSand(p.x, p.z)) ? 'beach' : still && canPlant(p.x, p.z) ? 'park' : null;
+  if (now === place) return;
+  place = now;
+  tools.style.display = now ? 'flex' : 'none';
+  boatButton.style.display = now === 'water' && !aiming ? 'flex' : 'none';
+  plantButton.style.display = now === 'park' ? 'flex' : 'none';
+  drawButton.style.display = now === 'beach' ? 'flex' : 'none';
+  stoneButton.style.visibility = now === 'water' ? 'visible' : 'hidden'; // keeps its place, so the others stay where the boat is
+  if (now !== 'water') palette.style.display = 'none';
 }
 
 // Bumping into someone: both hop with sparkles between them, then each phone steps its own character aside.
@@ -480,6 +598,9 @@ function update(dt: number) {
     camera,
   );
   showTools();
+  doodle.update(dt);
+  const taken = [me, ...others.values()].filter((w) => w.goal.s && !w.run).map((w) => w.goal);
+  glow.update(dt, me.body.position, taken, !run.running && !aiming && !drawing);
   bumps();
   hops.update(dt);
   guide?.update(nearWater, me.arrived);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BOARDWALK, TRAIL_LEN, boatHit, boatSpot, cooled, effort, inWalk, pace, parseClient, spend, trailSpot, type Budget,
+  BOARDWALK, PLAZA, TRAIL_LEN, boatHit, canPlant, insideLoop, onSand, wipe, boatSpot, cooled, effort, inWalk, pace, parseClient, spend, trailSpot, type Budget,
 } from '../src/protocol.ts';
 
 test('accepts a normal move and rounds it', () => {
@@ -35,7 +35,7 @@ test('rejects anything a phone should not send', () => {
     '{"t":"look","k":-1}',
     '{"t":"look","k":0.5}',
     'null',
-    `{"t":"move","x":0,"z":0,"s":0,"pad":"${'a'.repeat(100)}"}`, // too long
+    `{"t":"move","x":0,"z":0,"s":0,"pad":"${'a'.repeat(400)}"}`, // too long
   ];
   for (const raw of bad) assert.equal(parseClient(raw), null, raw);
   assert.equal(parseClient(new ArrayBuffer(8)), null);
@@ -123,4 +123,35 @@ test('a stone hits the nearest boat where it will be on landing, and misses past
   const young = boatSpot(0, 40);
   assert.equal(boatHit(boats, young.x, young.z, 60_000), boats[1]);
   assert.equal(boatHit([{ x: 0, born: 0, f: 1 as const }], at.x, at.z, 60_000), undefined); // already a flower
+});
+
+test('trees grow only on the lawn inside the loop', () => {
+  assert.ok(insideLoop(0, 20) && canPlant(0, 20)); // the middle of the park
+  assert.ok(!insideLoop(0, -1) && !canPlant(0, -1)); // the boardwalk
+  assert.ok(!canPlant(20, 20)); // the beach
+  assert.ok(!canPlant(PLAZA.x, PLAZA.z)); // the plaza
+  const t = trailSpot(100, 0);
+  assert.ok(!canPlant(t.x, t.z)); // the track
+  assert.deepEqual(parseClient('{"t":"plant","x":0.123,"z":20}'), { t: 'plant', x: 0.12, z: 20 });
+  assert.equal(parseClient('{"t":"plant","x":20,"z":20}'), null);
+});
+
+test('doodles: only short lines on the sand', () => {
+  assert.ok(onSand(20, 20) && !onSand(0, 20) && !onSand(PLAZA.x, PLAZA.z));
+  assert.deepEqual(parseClient('{"t":"draw","p":[20,20,20.5,20.123]}'), { t: 'draw', p: [20, 20, 20.5, 20.12] });
+  const bad = [
+    '{"t":"draw","p":[20,20]}', // one point is no line
+    '{"t":"draw","p":[20,20,20.5]}', // odd
+    '{"t":"draw","p":[20,20,0,20]}', // off the sand
+    '{"t":"draw","p":[20,20,23,20]}', // a jump
+    '{"t":"draw","p":[20,20,"a",20]}',
+    `{"t":"draw","p":[${Array(34).fill(20).join(',')}]}`, // too many points
+  ];
+  for (const raw of bad) assert.equal(parseClient(raw), null, raw);
+});
+
+test('walking wipes the lines along the way, and only those', () => {
+  const pieces = [10, 10, 10.2, 10, 20, 20, 20.2, 20];
+  assert.deepEqual(wipe(pieces, 9, 10, 12, 10), [20, 20, 20.2, 20]);
+  assert.deepEqual(wipe(pieces, 0, 0, 1, 1), pieces);
 });
