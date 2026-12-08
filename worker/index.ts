@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
   AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS, RUN_PACE,
-  STONE_EVERY_MS, STONE_REACH,
-  cooled, isId, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
+  STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH,
+  boatHit, cooled, isId, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
 } from '../src/protocol';
 
 // What the room remembers about each socket. The address never leaves the server.
@@ -18,7 +18,7 @@ type Seat = {
 type Run = { id: string; ends: number; n: number; l: number; d: number; m: 0 | 1; since: number; k: string };
 // A runner whose connection dropped: kept (in storage, so it survives the room sleeping) until `until`.
 type Away = { p: Person; run: Run; until: number };
-type StoredBoat = { x: number; c: number; born: number }; // born: ms since 1970
+type StoredBoat = { x: number; c: number; born: number; f?: 1 }; // born: ms since 1970, also the boat's id; f: a flower
 
 interface Env {
   ROOM: DurableObjectNamespace<Room>;
@@ -85,7 +85,7 @@ export class Room extends DurableObject<Env> {
       ...aways.filter((a) => a !== back).map((a) => runner(a.p, a.run, now, true)),
     ];
     const thumbs: Thumb[] = seats.filter((s) => s.thumb).map((s) => ({ id: s.p.id, host: s.thumb!.host }));
-    const boats = (await this.liveBoats()).map((b) => ({ x: b.x, c: b.c, age: (now - b.born) / 1000 }));
+    const boats = (await this.liveBoats()).map((b) => ({ x: b.x, c: b.c, age: (now - b.born) / 1000, n: b.born, ...(b.f ? { f: b.f } : {}) }));
     this.ctx.acceptWebSocket(server);
     const seat: Seat = { p: me, ...(back ? { run: back.run } : {}) };
     server.serializeAttachment(seat);
@@ -125,10 +125,12 @@ export class Room extends DurableObject<Env> {
       seat.lastBoat = now;
       ws.serializeAttachment(seat);
       const boats = await this.liveBoats();
-      boats.push({ x: seat.p.x, c: m.c, born: now });
+      // born doubles as the boat's id, so no two boats share a millisecond.
+      const born = Math.max(now, (boats.at(-1)?.born ?? 0) + 1);
+      boats.push({ x: seat.p.x, c: m.c, born });
       if (boats.length > MAX_BOATS) boats.splice(0, boats.length - MAX_BOATS);
       await this.ctx.storage.put('boats', boats);
-      this.broadcast(null, { t: 'boat', b: { x: seat.p.x, c: m.c, age: 0 } });
+      this.broadcast(null, { t: 'boat', b: { x: seat.p.x, c: m.c, age: (now - born) / 1000, n: born } });
     } else if (m.t === 'raise') {
       // Run Together, step 1: raise a thumb so others can see you're looking for running partners.
       if (seat.thumb || seat.run) return;
@@ -178,6 +180,14 @@ export class Room extends DurableObject<Env> {
       seat.lastStone = now;
       ws.serializeAttachment(seat);
       this.broadcast(ws, { t: 'ripple', id: seat.p.id, x: m.x, z: m.z }); // the thrower already drew their own
+      // Did it hit a boat? Checked where the boat will be when the stone lands. It blooms into a flower.
+      const boats = await this.liveBoats();
+      const hit = boatHit(boats, m.x, m.z, now + STONE_FLIGHT_MS);
+      if (hit) {
+        hit.f = 1;
+        await this.ctx.storage.put('boats', boats);
+        this.broadcast(null, { t: 'bloom', n: hit.born });
+      }
     }
   }
 

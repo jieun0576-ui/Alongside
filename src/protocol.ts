@@ -17,6 +17,9 @@ export const BOAT_EVERY_MS = 10_000; // one boat per person per 10 s
 export const STONE_EVERY_MS = 1_000;
 export const BOAT_LIFE_S = 30 * 60; // boats float away after 30 minutes
 export const MAX_BOATS = 50; // oldest drops off first
+export const BOAT_DRIFT = 0.05; // metres per second out onto the lake: 90 m in 30 minutes, into the haze
+export const STONE_FLIGHT_MS = 800; // a stone's time in the air
+export const HIT_REACH = 0.7; // metres: a stone landing this close to a boat hits it
 // Run Together
 export const RUN_MINUTES = { min: 5, max: 20 }; // the host picks any whole minute in between
 export const MAX_RUNNERS = 4;
@@ -31,7 +34,8 @@ export const BOAT_COLOURS = ['#f2c6c2', '#f6dfa4', '#bfe0c5', '#b9d4ee', '#d8c8e
 // Where someone is heading, and whether they sit down when they get there: 1 on a bench, 2 on the stone edge by the water.
 export type Pose = { x: number; z: number; s: 0 | 1 | 2 };
 export type Person = Pose & { id: string; k: number }; // k: which character they chose
-export type Boat = { x: number; c: number; age: number }; // age in seconds when sent
+// age in seconds when sent; n: the boat's id; f = 1 once a stone has turned it into a paper flower.
+export type Boat = { x: number; c: number; age: number; n: number; f?: 1 };
 
 // Where someone is in a run: d = metres along the trail when sent, m = 1 while moving, l = lane 0 or 1,
 // a = 1 while their connection is lost (they keep their place for AWAY_MS).
@@ -59,6 +63,7 @@ export type ServerMsg =
   | { t: 'look'; id: string; k: number } // someone chose a character
   | { t: 'boat'; b: Boat }
   | { t: 'ripple'; id: string; x: number; z: number } // id: who threw it, so phones can draw the stone's flight
+  | { t: 'bloom'; n: number } // a stone hit boat n and it unfolds into a flower
   | { t: 'thumb'; id: string; host: string | null } // a thumb went up (host) or down (null)
   | { t: 'runner'; r: Runner } // someone started, moved, paused or lost connection in a run (to everyone)
   // To the runners only: ids[n - 1] is runner number n ('' once they've left), ms left,
@@ -80,6 +85,25 @@ const num = (v: unknown): v is number => typeof v === 'number';
 const cm = (v: number) => Math.round(v * 100) / 100;
 // Ids are the server's own random UUIDs.
 export const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f-]{36}$/.test(v);
+
+// Where a boat is on the lake, `age` seconds after it was let go from shore spot x.
+// Phones draw boats here and the server checks stone hits here, so both agree.
+export function boatSpot(x: number, age: number) {
+  return { x: x + Math.sin(age / 7 + x) * 0.6, z: -3.5 - age * BOAT_DRIFT };
+}
+
+// The boat a stone landing at (x, z) hits: the nearest within HIT_REACH, or undefined. Flowers stay flowers.
+export function boatHit<B extends { x: number; born: number; f?: 1 }>(boats: B[], x: number, z: number, landMs: number) {
+  let best: B | undefined;
+  let bestD = HIT_REACH;
+  for (const b of boats) {
+    if (b.f) continue;
+    const p = boatSpot(b.x, (landMs - b.born) / 1000);
+    const d = Math.hypot(p.x - x, p.z - z);
+    if (d <= bestD) [best, bestD] = [b, d];
+  }
+  return best;
+}
 
 // The trail is run back and forth: metres run -> x along the shore. Pairs run side by side.
 export function trailSpot(d: number, lane: number) {

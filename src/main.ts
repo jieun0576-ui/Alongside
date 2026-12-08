@@ -17,7 +17,7 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
+  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -232,6 +232,9 @@ const send = connect(
     } else if (m.t === 'boat') {
       life.addBoat(m.b);
       sound('boat');
+    } else if (m.t === 'bloom') {
+      life.bloom(m.n, STONE_FLIGHT_MS / 1000); // as the stone lands
+      setTimeout(() => sound('boat'), STONE_FLIGHT_MS);
     } else if (m.t === 'ripple') {
       const w = others.get(m.id);
       if (w) stones.fly(w.body.position.clone().setY(HAND_Y), m.x, m.z, () => splash(m.x, m.z));

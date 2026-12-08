@@ -3,9 +3,10 @@ import {
   SphereGeometry, Vector3,
 } from 'three';
 import { WATER_Y } from './lake';
+import { STONE_FLIGHT_MS } from './protocol';
 
 const POINTS = 24;
-const FLIGHT_S = 0.8;
+const FLIGHT_S = STONE_FLIGHT_MS / 1000;
 const stoneGeo = new SphereGeometry(0.08, 8, 6);
 const stoneMat = new MeshLambertMaterial({ color: '#8a8580' });
 
