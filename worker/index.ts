@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS, RUN_PACE,
+  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS,
   STONE_EVERY_MS, STONE_REACH,
-  cooled, isId, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
+  cooled, isId, type Effort, pace, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
 } from '../src/protocol';
 
 // What the room remembers about each socket. The address never leaves the server.
@@ -13,9 +13,9 @@ type Seat = {
   thumb?: { host: string; at: number }; // Run Together: thumb raised (host === own id) or joined to a host
   run?: Run;
 };
-// Run Together: the server keeps the clock and the distance; the phone only says moving or resting.
+// Run Together: the server keeps the clock and the distance; the phone only says how hard it's shaking (0-3).
 // n = runner number (1-4, an identifier, not a rank), k = secret key for getting back in after a lost connection.
-type Run = { id: string; ends: number; n: number; l: number; d: number; m: 0 | 1; since: number; k: string };
+type Run = { id: string; ends: number; n: number; l: number; d: number; m: Effort; since: number; k: string };
 // A runner whose connection dropped: kept (in storage, so it survives the room sleeping) until `until`.
 type Away = { p: Person; run: Run; until: number };
 type StoredBoat = { x: number; c: number; born: number }; // born: ms since 1970
@@ -24,9 +24,9 @@ interface Env {
   ROOM: DurableObjectNamespace<Room>;
 }
 
-// Where a runner is right now: distance grows at a steady pace only while their phone says moving.
+// Where a runner is right now: distance grows faster the harder their phone shakes, and not at all at rest.
 function runner(p: Person, r: Run, now: number, away = false): Runner {
-  const d = r.d + (r.m ? (RUN_PACE * (now - r.since)) / 1000 : 0);
+  const d = r.d + (pace(r.m) * (now - r.since)) / 1000;
   return { id: p.id, d: Math.round(d * 100) / 100, m: r.m, l: r.l, ...(away ? { a: 1 as const } : {}) };
 }
 

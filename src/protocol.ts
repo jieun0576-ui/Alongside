@@ -20,7 +20,18 @@ export const MAX_BOATS = 50; // oldest drops off first
 // Run Together
 export const RUN_MINUTES = { min: 5, max: 20 }; // the host picks any whole minute in between
 export const MAX_RUNNERS = 4;
-export const RUN_PACE = 2.5; // metres per second while your phone says you're moving: an easy jog
+export const RUN_PACE = 2.5; // metres per second at step 1, the gentlest shaking: an easy jog
+export type Effort = 0 | 1 | 2 | 3; // how hard the phone is shaking; 0 = resting
+// Each step past 1 adds 1.25 m/s: 2.5, 3.75, 5. Step 1 keeps the old pace, so a phone on the old page still jogs.
+export const pace = (m: Effort) => (m ? RUN_PACE + 1.25 * (m - 1) : 0);
+export const MOVING_SPREAD = 1.8; // m/s²: how much the phone must shake (spread of readings over 2 s) to count as moving
+// Which step a shake is: one step per 1.8 m/s² of spread, up to 3. Near a step's edge it keeps the step it had,
+// so a phone shaking right at the edge doesn't flip back and forth.
+export function effort(spread: number, was: Effort): Effort {
+  const raw = spread / MOVING_SPREAD;
+  const next = Math.min(3, Math.floor(raw)) as Effort;
+  return next !== was && Math.abs(raw - Math.max(next, was)) < 0.15 ? was : next;
+}
 export const AWAY_MS = 60_000; // a runner who loses connection keeps their place this long
 // The characters you can be, by number (files in public/characters).
 export const CHARACTERS = ['female', 'knight', 'male', 'worker', 'zombie'];
@@ -33,9 +44,9 @@ export type Pose = { x: number; z: number; s: 0 | 1 | 2 };
 export type Person = Pose & { id: string; k: number }; // k: which character they chose
 export type Boat = { x: number; c: number; age: number }; // age in seconds when sent
 
-// Where someone is in a run: d = metres along the trail when sent, m = 1 while moving, l = lane 0 or 1,
+// Where someone is in a run: d = metres along the trail when sent, m = how hard they're moving (0 resting, up to 3), l = lane 0 or 1,
 // a = 1 while their connection is lost (they keep their place for AWAY_MS).
-export type Runner = { id: string; d: number; m: 0 | 1; l: number; a?: 1 };
+export type Runner = { id: string; d: number; m: Effort; l: number; a?: 1 };
 // A raised thumb: `host` is whose run it is (the host's own thumb has host === id).
 export type Thumb = { id: string; host: string };
 
@@ -47,7 +58,7 @@ export type ClientMsg =
   | { t: 'join'; id: string } // tap someone's raised thumb to run with them
   | { t: 'lower' } // lower my thumb (the host lowering it cancels the run for everyone)
   | { t: 'start'; d: number } // host only: start a run of d minutes with whoever joined
-  | { t: 'motion'; m: 0 | 1 } // my phone says I'm moving (1) or resting (0)
+  | { t: 'motion'; m: Effort } // how hard my phone is shaking: 0 resting, 1 to 3 faster and faster
   | { t: 'quit' } // leave my run early
   | { t: 'look'; k: number }; // I'm this character
 
@@ -108,8 +119,8 @@ export function parseClient(raw: unknown): ClientMsg | null {
   if (t === 'raise' || t === 'lower') return { t };
   if (t === 'join' && isId(id)) return { t, id };
   if (t === 'start' && Number.isInteger(d) && (d as number) >= RUN_MINUTES.min && (d as number) <= RUN_MINUTES.max) return { t, d: d as number };
-  if (t === 'motion' && (m as Record<string, unknown>).m === 0) return { t, m: 0 };
-  if (t === 'motion' && (m as Record<string, unknown>).m === 1) return { t, m: 1 };
+  const e = (m as Record<string, unknown>).m;
+  if (t === 'motion' && (e === 0 || e === 1 || e === 2 || e === 3)) return { t, m: e };
   if (t === 'quit') return { t };
   const k = (m as Record<string, unknown>).k;
   if (t === 'look' && Number.isInteger(k) && (k as number) >= 0 && (k as number) < CHARACTERS.length) {

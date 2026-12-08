@@ -1,10 +1,9 @@
 import { GLASS, LIGHT_TEXT } from './style';
 import { ICONS } from './icons';
-import { RUN_MINUTES, type ClientMsg, type Thumb } from './protocol';
+import { RUN_MINUTES, effort, type ClientMsg, type Effort, type Thumb } from './protocol';
 
 // Run Together, the phone side: raised thumbs, the host's choices, the time left, and whether you're moving.
-// The phone never says how far or how fast; it only says "moving" or "resting".
-const MOVING_SPREAD = 1.8; // m/s²: how much the phone must shake (spread of readings over 2 s) to count as moving
+// The phone never says how far; it only says how hard it's shaking, in steps 0 (resting) to 3.
 const OVERDUE_MS = 3000; // if the room hasn't ended the run this long after time is up, nudge it
 const font = `${LIGHT_TEXT}font-size:15px;`;
 const pill = `padding:10px 16px;${GLASS}`;
@@ -51,7 +50,7 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
   const lobby = panel('bottom:120px;');
   const timer = panel('top:16px;');
   const toast = panel('top:76px;pointer-events:none;'); // below the timer
-  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 1)); // for phones without a motion sensor
+  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 1)); // for phones without a motion sensor: an easy jog
   const clock = text('');
   clock.style.padding = '10px 4px';
   const quit = button('Leave run', () => send({ t: 'quit' }));
@@ -82,7 +81,8 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     minutes.textContent = `${duration} min`;
   };
   length.append(slider, minutes);
-  let moving: 0 | 1 = 0;
+  let moving: Effort = 0;
+  let picked = 0; // when the step was last worked out, so it changes at most twice a second
   let audio: AudioContext | null = null;
   let wake: { release(): Promise<void> } | null = null;
   let sensed = false;
@@ -103,14 +103,15 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     audio ??= new AudioContext();
   }
 
-  function setMoving(m: 0 | 1) {
+  function setMoving(m: Effort) {
     if (m === moving || !endAt) return;
     moving = m;
     fallback.textContent = m ? "I'm moving" : "I'm resting";
     send({ t: 'motion', m });
   }
 
-  // Moving = the phone has been shaking for the last 2 seconds, the way it does in a pocket while jogging.
+  // Moving = the phone has been shaking for the last 2 seconds, the way it does in a pocket while jogging;
+  // the harder it shakes, the faster you go.
   addEventListener('devicemotion', (e) => {
     const g = e.accelerationIncludingGravity;
     if (!endAt || !g || g.x === null) return;
@@ -119,10 +120,11 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     const t = e.timeStamp;
     samples.push({ t, a: Math.hypot(g.x!, g.y!, g.z!) });
     samples = samples.filter((s) => t - s.t < 2000);
-    if (samples.length < 10) return;
+    if (samples.length < 10 || t - picked < 500) return;
+    picked = t;
     const mean = samples.reduce((n, s) => n + s.a, 0) / samples.length;
     const spread = Math.sqrt(samples.reduce((n, s) => n + (s.a - mean) ** 2, 0) / samples.length);
-    setMoving(spread > MOVING_SPREAD ? 1 : 0);
+    setMoving(effort(spread, moving));
   });
 
   // Keep the screen on during a run; a locked phone stops the page.
