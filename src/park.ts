@@ -1,7 +1,8 @@
 import {
   BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DodecahedronGeometry, DoubleSide,
   ExtrudeGeometry, Float32BufferAttribute, Group, IcosahedronGeometry, InstancedMesh, Mesh, MeshBasicMaterial,
-  MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, Shape, SphereGeometry,
+  MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, Shape, SphereGeometry, CatmullRomCurve3,
+  TubeGeometry, Vector3,
   type Material, type Scene,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -202,9 +203,10 @@ function tuft() {
   return m;
 }
 
-// Which plaza design to show while Hoon picks one (A, B or C); add #plaza=B to the address to preview another.
-// shortcut: drop the other two once one is chosen.
-const PLAZA_STYLE = (location.hash.match(/plaza=([ABC])/)?.[1] ?? 'A') as 'A' | 'B' | 'C';
+// Which plaza design to show while Hoon picks one (A, B, C, C2 or C3); add #plaza=C2 to the address to preview another.
+// shortcut: drop the others once one is chosen.
+type PlazaStyle = 'A' | 'B' | 'C' | 'C2' | 'C3';
+const PLAZA_STYLE = (location.hash.match(/plaza=(A|B|C2|C3|C)/)?.[1] ?? 'A') as PlazaStyle;
 
 // The plaza in the inland east corner of the beach: a quarter circle bulging into the sand, plus a strip on two sides.
 function plazaShape(r: number) {
@@ -224,7 +226,7 @@ function quarterRing(r0: number, r1: number, h: number, y: number) {
   s.absarc(cx, -cz, r0, Math.PI / 2, Math.PI, false);
   return new ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2).translate(0, y - h, 0);
 }
-function plaza(style: 'A' | 'B' | 'C') {
+function plaza(style: PlazaStyle) {
   const pr = seeded(99), g = new Group();
   const cx = BEACH.maxX, cz = BEACH.maxZ;
   const slab = (colour: string, joints: string) => {
@@ -262,6 +264,45 @@ function plaza(style: 'A' | 'B' | 'C') {
     const bush: Spot[] = [];
     pots.forEach((p) => { for (let i = 0; i < 6; i++) bush.push({ x: p.x + (pr() - 0.5) * 1.2, y: 0.85 + pr() * 0.3, z: p.z + (pr() - 0.5) * 1.2, s: 0.35 + pr() * 0.2 }); });
     g.add(many(new IcosahedronGeometry(1, 0), lambert({ color: '#7f9f58', flatShading: true }), bush));
+  } else if (style === 'C2') {
+    // Splash pad: no pool, just a wet, darker circle flush with the stone and a grid of jets of different heights
+    // that people can walk through, with granite blocks around the edge.
+    g.add(slab('#4f5257', 'rgba(255,255,255,.06)'));
+    const px = cx - 4, pz = cz - 4;
+    const wet = new Mesh(new CylinderGeometry(3.6, 3.6, 0.01, 40), lambert({ color: '#3a3d42', emissive: '#14181c' }));
+    wet.position.set(px, 0.165, pz);
+    g.add(wet);
+    const jets: Spot[] = [], drops: Spot[] = [], nozzles: Spot[] = [];
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) {
+      if (Math.hypot(i, j) > 2.3) continue;
+      const x = px + i * 1.3, z = pz + j * 1.3, s = 0.6 + pr() * 1.2;
+      jets.push({ x, y: 0.17, z, s });
+      nozzles.push({ x, y: 0.172, z });
+      for (let k = 0; k < 5; k++) drops.push({ x: x + (pr() - 0.5) * 0.4 * s, y: 0.17 + s * (0.8 + pr() * 0.3), z: z + (pr() - 0.5) * 0.4 * s, s: 0.6 + pr() * 0.6 });
+    }
+    const spray = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.5, depthWrite: false });
+    g.add(many(new CylinderGeometry(0.03, 0.09, 1, 6).translate(0, 0.5, 0), spray, jets));
+    g.add(many(new SphereGeometry(0.05, 6, 4), spray, drops));
+    g.add(many(new CylinderGeometry(0.08, 0.08, 0.01, 10), lambert({ color: '#b08d57' }), nozzles));
+    const blocks: Spot[] = [];
+    for (let i = 0; i < 5; i++) { const a = 0.25 + (i / 4) * (Math.PI - 0.5); blocks.push({ x: px + Math.cos(a) * 4.6, y: 0.16, z: pz + Math.sin(a) * 4.6, r: -Math.atan2(Math.cos(a), -Math.sin(a)) }); }
+    g.add(many(new BoxGeometry(1.6, 0.45, 0.6).translate(0, 0.225, 0), lambert({ color: '#c9c3b8' }), blocks));
+  } else if (style === 'C3') {
+    // Curved water channel: a shallow channel following the plaza's curved edge, with jets arching over it,
+    // and a granite ledge along the sand side to sit on.
+    g.add(slab('#4f5257', 'rgba(255,255,255,.06)'));
+    const stone = lambert({ color: '#c9c3b8' });
+    const r0 = PLAZA_R - 3.2, r1 = PLAZA_R - 1.4;
+    g.add(new Mesh(quarterRing(r1, PLAZA_R - 0.6, 0.3, 0.46), stone)); // ledge, sand side
+    g.add(new Mesh(quarterRing(r0 - 0.4, r0, 0.18, 0.34), stone)); // low inner rim
+    g.add(new Mesh(quarterRing(r0, r1, 0.02, 0.3), lambert({ color: '#9fc0d4', emissive: '#2a4a5c' })));
+    const arcs = [];
+    for (let i = 0; i < 11; i++) {
+      const a = Math.PI / 2 + ((i + 0.5) / 11) * (Math.PI / 2);
+      const at = (r: number, y: number) => new Vector3(cx + Math.cos(a) * r, y, cz - Math.sin(a) * r);
+      arcs.push(new TubeGeometry(new CatmullRomCurve3([at(r0 - 0.2, 0.35), at((r0 + r1) / 2, 1.3), at(r1 - 0.1, 0.3)]), 12, 0.035, 5));
+    }
+    g.add(new Mesh(mergeGeometries(arcs)!, new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.6, depthWrite: false })));
   } else {
     // Fountain plaza: dark stone, a shallow round pool with a ring of low jets, and granite blocks to sit on around it.
     g.add(slab('#4f5257', 'rgba(255,255,255,.06)'));
