@@ -1,17 +1,21 @@
 import {
-  BoxGeometry, CanvasTexture, Color, CylinderGeometry, DodecahedronGeometry, Group, InstancedMesh,
-  Mesh, MeshBasicMaterial, MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, type BufferGeometry,
+  BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DodecahedronGeometry, DoubleSide,
+  ExtrudeGeometry, Float32BufferAttribute, Group, IcosahedronGeometry, InstancedMesh, Mesh, MeshBasicMaterial,
+  MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, Shape, SphereGeometry,
   type Material, type Scene,
 } from 'three';
-import { BOARDWALK, GRASS, TRAIL } from './protocol';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BEACH, BOARDWALK, GRASS, TRAIL_PATH, TRAIL_WIDTH } from './protocol';
 
-// A low-poly park by the lake in the spirit of Toronto's Harbourfront: a plank boardwalk with a stone edge,
-// lamps, a row of street trees along the trail, a park with paths and tree clumps,
-// and the green islands across the water. Only for looks: taps still land on the ground strips.
+// Toronto's Harbourfront around Sugar Beach, in a soft, detailed low-poly style: a plank boardwalk with a
+// granite edge and street lights, wave benches, a rubber running track looping through a lawn with flowers,
+// street maples, the pink-and-white sand of Sugar Beach with its umbrellas and Muskoka chairs, a dark stone plaza,
+// Queens Quay and its towers behind, and the islands across the water.
+// Only for looks, apart from `seats`: taps land on the ground boxes in world.ts.
 // shortcut: hand-placed shapes; Hoon's OpenStreetMap model can replace this later.
 
-const flat = (color: string) => new MeshLambertMaterial({ color, flatShading: true });
-const LEN = 60; // the ground strips are 60 m long, x -30..30
+const W = 120; // the ground runs 120 m along the shore, x -60..60
+const lambert = (o: ConstructorParameters<typeof MeshLambertMaterial>[0]) => new MeshLambertMaterial(o);
 
 // Seeded, so every phone builds the same park.
 function seeded(seed: number) {
@@ -22,136 +26,393 @@ function seeded(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+let rand = seeded(7);
 
-// Many copies of one shape, drawn in one go.
-function many(geo: BufferGeometry, mat: Material, spots: { x: number; y: number; z: number; s?: number; r?: number }[]) {
+// A small canvas texture: a base colour, soft noise, then anything else drawn on top.
+function tex(base: string, noise: number, repeat: [number, number], draw?: (c: CanvasRenderingContext2D, n: number) => void) {
+  const n = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = n;
+  const c = cv.getContext('2d')!;
+  c.fillStyle = base;
+  c.fillRect(0, 0, n, n);
+  const img = c.getImageData(0, 0, n, n);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = (rand() - 0.5) * noise;
+    img.data[i] += v;
+    img.data[i + 1] += v;
+    img.data[i + 2] += v;
+  }
+  c.putImageData(img, 0, 0);
+  draw?.(c, n);
+  const t = new CanvasTexture(cv);
+  t.colorSpace = SRGBColorSpace;
+  t.wrapS = t.wrapT = RepeatWrapping;
+  t.repeat.set(...repeat);
+  return t;
+}
+const specks = (cols: string[], count: number) => (c: CanvasRenderingContext2D, n: number) => {
+  c.globalAlpha = 0.45;
+  for (let i = 0; i < count; i++) {
+    c.fillStyle = cols[i % cols.length];
+    c.fillRect(rand() * n, rand() * n, 1 + rand(), 1 + rand());
+  }
+  c.globalAlpha = 1;
+};
+
+// Bake a little model made of coloured parts into one geometry, its colours kept per vertex,
+// so hundreds of copies draw in one go.
+type Part = [BufferGeometry, string];
+function bake(parts: Part[]) {
+  const geos = parts.map(([g, colour]) => {
+    const n = g.index ? g.toNonIndexed() : g;
+    n.deleteAttribute('uv');
+    const c = new Color(colour);
+    n.setAttribute('color', new Float32BufferAttribute(Array.from({ length: n.getAttribute('position').count }, () => [c.r, c.g, c.b]).flat(), 3));
+    return n;
+  });
+  const m = mergeGeometries(geos)!;
+  m.computeVertexNormals();
+  return m;
+}
+// A box part, placed and turned.
+function bx(w: number, h: number, d: number, colour: string, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0): Part {
+  const g = new BoxGeometry(w, h, d);
+  g.rotateX(rx).rotateY(ry).rotateZ(rz).translate(x, y, z);
+  return [g, colour];
+}
+const baked = lambert({ vertexColors: true });
+
+type Spot = { x: number; y?: number; z: number; s?: number; r?: number };
+// Many copies of one shape, drawn in one go, each optionally tinted.
+function many(geo: BufferGeometry, mat: Material, spots: Spot[], tint?: (i: number) => Color) {
   const m = new InstancedMesh(geo, mat, spots.length);
   const o = new Object3D();
   spots.forEach((p, i) => {
-    o.position.set(p.x, p.y, p.z);
+    o.position.set(p.x, p.y ?? 0, p.z);
     o.scale.setScalar(p.s ?? 1);
     o.rotation.set(0, p.r ?? 0, 0);
     o.updateMatrix();
     m.setMatrixAt(i, o.matrix);
+    if (tint) m.setColorAt(i, tint(i));
   });
   return m;
 }
 
-// Wooden planks running across the boardwalk, drawn once on a small canvas.
-function planks() {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#c9a27e';
-  g.fillRect(0, 0, 64, 64);
-  g.fillStyle = '#b48c69';
-  for (let x = 0; x < 64; x += 16) g.fillRect(x, 0, 2, 64);
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  t.wrapS = t.wrapT = RepeatWrapping;
-  t.repeat.set(LEN / 0.6, 1); // a plank every 15 cm
-  return t;
+// A flat ribbon following the trail, from `a` to `b` metres to the side of its centre line, at height y.
+function ribbon(a: number, b: number, y: number) {
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  let run = 0;
+  TRAIL_PATH.forEach((p, i) => {
+    const q = TRAIL_PATH[Math.min(i + 1, TRAIL_PATH.length - 1)], o = TRAIL_PATH[Math.max(i - 1, 0)];
+    const dx = q.x - o.x, dz = q.z - o.z, l = Math.hypot(dx, dz) || 1;
+    const nx = -dz / l, nz = dx / l;
+    if (i) run += Math.hypot(p.x - TRAIL_PATH[i - 1].x, p.z - TRAIL_PATH[i - 1].z);
+    pos.push(p.x + nx * a, y, p.z + nz * a, p.x + nx * b, y, p.z + nz * b);
+    uv.push(run / 3, 0, run / 3, 1);
+    if (i) idx.push(2 * i - 2, 2 * i, 2 * i - 1, 2 * i - 1, 2 * i, 2 * i + 1);
+  });
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+const nearTrail = (x: number, z: number, r: number) => TRAIL_PATH.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+const onBeach = (x: number, z: number, pad = 0) =>
+  x > BEACH.minX - pad && x < BEACH.maxX + pad && z > BEACH.minZ - pad && z < BEACH.maxZ + pad;
+// The plaza: dark stone tucked into the inland east corner of the beach, its curved edge facing the sand.
+const PLAZA_R = 10;
+const inPlaza = (x: number, z: number) =>
+  (x > BEACH.maxX - PLAZA_R - 3 && x < BEACH.maxX + 4 && z > BEACH.maxZ && z < BEACH.maxZ + 6) ||
+  (x > BEACH.maxX && x < BEACH.maxX + 4 && z > BEACH.maxZ - PLAZA_R && z < BEACH.maxZ + 6) ||
+  Math.hypot(x - BEACH.maxX, z - BEACH.maxZ) < PLAZA_R;
+
+// ---- the models (Hoon's picks from the design sheet: 1C, 2C, 3B, 4B, 5A, 6B, 7C) ----
+
+// 2C wave bench: wooden slats on steel ribs, rising gently to the middle (low enough to sit on all along).
+function waveBench() {
+  const p: Part[] = [];
+  for (let i = 0; i < 18; i++) {
+    const x = -1.9 + i * 0.22, u = i / 17, h = 0.38 + Math.sin(u * Math.PI) * 0.09;
+    p.push(bx(0.2, 0.04, 0.6, '#a57a52', x, h, 0, 0, 0, Math.cos(u * Math.PI) * 0.12));
+    if (i % 3 === 0) p.push(bx(0.04, h, 0.5, '#55555a', x, h / 2, 0), bx(0.12, 0.02, 0.55, '#55555a', x, 0.01, 0));
+  }
+  return bake(p);
+}
+// 4B waterfront street light: tapered steel pole, base, arm reaching out over the path, LED head (lit separately).
+function streetLight() {
+  const pole = new CylinderGeometry(0.06, 0.1, 5, 8).translate(0, 2.6, 0);
+  const base = new CylinderGeometry(0.18, 0.2, 0.3, 8).translate(0, 0.15, 0);
+  return bake([[pole, '#7c7f85'], [base, '#7c7f85'], bx(0.05, 0.05, 1.1, '#7c7f85', 0, 5.15, -0.5), bx(0.26, 0.09, 0.7, '#7c7f85', 0, 5.1, -1.1)]);
+}
+// 3B street maple: tall trunk under an oval crown of leaf clumps.
+function maple() {
+  const p: Part[] = [[new CylinderGeometry(0.1, 0.16, 2.8, 7).translate(0, 1.4, 0), '#7a6350']];
+  const greens = ['#6c8f3e', '#86a84e', '#a2b85a', '#759360'];
+  for (let i = 0; i < 14; i++) {
+    const a = rand() * Math.PI * 2, e = (rand() - 0.3) * Math.PI / 2, d = 1.1 * Math.sqrt(rand());
+    const g = new IcosahedronGeometry(0.45 + rand() * 0.3, 0);
+    g.translate(Math.cos(a) * Math.cos(e) * d, 3.7 + Math.sin(e) * d * 1.3, Math.sin(a) * Math.cos(e) * d);
+    p.push([g, greens[i % greens.length]]);
+  }
+  return bake(p);
+}
+// 5A Muskoka chair: a fan of slatted back boards, a slanted seat, wide flat arms. Faces the lake (-z), back inland.
+function muskoka() {
+  const p: Part[] = [];
+  const W = '#f7f5f0';
+  for (let i = 0; i < 7; i++) {
+    const x = -0.3 + i * 0.1, h = 0.85 - Math.abs(i - 3) * 0.05;
+    p.push(bx(0.085, h, 0.025, W, x * 1.05, 0.42 + (h / 2) * Math.cos(0.45), 0.3 + (h / 2) * Math.sin(0.45), 0.45, 0, -x * 0.25));
+  }
+  for (let i = 0; i < 6; i++) p.push(bx(0.66, 0.025, 0.075, W, 0, 0.42 - i * 0.025, -0.25 + i * 0.1));
+  for (const x of [-0.42, 0.42]) {
+    p.push(bx(0.15, 0.025, 0.78, W, x, 0.62, -0.08), bx(0.05, 0.62, 0.06, W, x, 0.31, -0.42), bx(0.05, 0.42, 0.06, W, x * 0.85, 0.21, 0.28));
+  }
+  return bake(p);
+}
+// Sugar Beach umbrella: white pole, pink canopy.
+function umbrella() {
+  return bake([[new CylinderGeometry(0.04, 0.04, 2.5, 6).translate(0, 1.25, 0), '#f7f5f0'], [new ConeGeometry(1.5, 0.5, 10).translate(0, 2.5, 0), '#f2a2c4']]);
+}
+// 6B grass: a tuft of three thin blades that taper and curve outward.
+function tuft() {
+  const parts: BufferGeometry[] = [];
+  for (let b = 0; b < 3; b++) {
+    const h = 0.08 * (0.7 + rand() * 0.6), bend = 0.25 + rand() * 0.35;
+    const g = new PlaneGeometry(0.035, h, 1, 3).translate(0, h / 2, 0);
+    const pos = g.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const t = pos.getY(i) / h;
+      pos.setX(i, pos.getX(i) * (1 - t * 0.9));
+      pos.setZ(i, t * t * h * bend);
+    }
+    parts.push(g.rotateY((b / 3) * Math.PI * 2 + rand()));
+  }
+  const m = mergeGeometries(parts)!;
+  m.computeVertexNormals();
+  return m;
 }
 
-export function buildPark(scene: Scene, boardwalk: Mesh) {
-  const rand = seeded(7);
+export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
+  rand = seeded(7);
   const park = new Group();
+  const add = (o: Object3D) => park.add(o);
 
-  (boardwalk.material as MeshLambertMaterial).map = planks();
-  (boardwalk.material as MeshLambertMaterial).color = new Color('#ffffff');
+  // Boardwalk planks and the grass lawn texture on the ground boxes.
+  const planks = tex('#c9a27e', 10, [W / 0.6, 1], (c, n) => {
+    c.fillStyle = '#b48c69';
+    for (let x = 0; x < n; x += 32) c.fillRect(x, 0, 3, n);
+  });
+  boardwalk.material = lambert({ map: planks });
+  grass.material = lambert({ map: tex('#86a466', 12, [W / 6, 8], specks(['#76935a', '#99b47a', '#6f8a55'], 900)) });
 
-  // Granite edge where the boardwalk meets the water, and mooring posts on it.
-  const edge = new Mesh(new BoxGeometry(LEN, 0.36, 0.3), flat('#b9b2a8'));
+  // Granite edge along the water; mooring posts west of the beach, a white railing in front of it.
+  const granite = lambert({ map: tex('#bdb6ac', 12, [40, 1], specks(['#9a948c', '#d6d1ca'], 1200)) });
+  const edge = new Mesh(new BoxGeometry(W, 0.36, 0.3), granite);
   edge.position.set(0, -0.12, BOARDWALK.minZ + 0.15);
-  park.add(edge);
-  const posts: { x: number; y: number; z: number }[] = [];
-  for (let x = -27; x <= 27; x += 9) posts.push({ x, y: 0.2, z: BOARDWALK.minZ + 0.15 });
-  park.add(many(new CylinderGeometry(0.12, 0.14, 0.4, 8), flat('#4d4a48'), posts));
+  add(edge);
+  const posts: Spot[] = [];
+  for (let x = -54; x < BEACH.minX - 6; x += 9) posts.push({ x, y: 0.2, z: BOARDWALK.minZ + 0.15 });
+  add(many(new CylinderGeometry(0.12, 0.14, 0.4, 8), lambert({ color: '#5a5754' }), posts));
+  const rail = lambert({ color: '#efefed' });
+  const railX0 = BEACH.minX - 5, railX1 = BEACH.maxX + 5;
+  const top = new Mesh(new BoxGeometry(railX1 - railX0, 0.05, 0.05), rail);
+  top.position.set((railX0 + railX1) / 2, 1, BOARDWALK.minZ + 0.2);
+  add(top);
+  const railPosts: Spot[] = [];
+  for (let x = railX0; x <= railX1; x += 2.5) railPosts.push({ x, z: BOARDWALK.minZ + 0.2 });
+  add(many(new BoxGeometry(0.05, 1, 0.05).translate(0, 0.5, 0), rail, railPosts));
 
-  // Lamps along the inland edge of the boardwalk, between the benches.
-  const lamps: { x: number; y: number; z: number }[] = [];
-  for (const x of [-24, -12, 12, 24]) lamps.push({ x, y: 0, z: BOARDWALK.maxZ - 0.4 });
-  park.add(many(new CylinderGeometry(0.05, 0.07, 3.2, 6).translate(0, 1.6, 0), flat('#3f3d3b'), lamps));
-  park.add(many(new BoxGeometry(0.3, 0.32, 0.3).translate(0, 3.3, 0), new MeshBasicMaterial({ color: '#ffe3a8' }), lamps));
+  // Street lights along the inland edge of the boardwalk, arms reaching over it; their heads glow.
+  const lights: Spot[] = [];
+  for (let x = -54; x <= 54; x += 12) lights.push({ x, z: BOARDWALK.maxZ - 0.3 });
+  add(many(streetLight(), baked, lights));
+  add(many(new BoxGeometry(0.22, 0.02, 0.6).translate(0, 5.05, -1.1), new MeshBasicMaterial({ color: '#ffe3a8' }), lights));
 
-  // The running trail's centre line, dashed.
-  const dashes: { x: number; y: number; z: number }[] = [];
-  for (let x = -29; x < 30; x += 2) dashes.push({ x, y: 0.005, z: (TRAIL.minZ + TRAIL.maxZ) / 2 });
-  const dash = new PlaneGeometry(1, 0.08).rotateX(-Math.PI / 2);
-  park.add(many(dash, new MeshBasicMaterial({ color: '#f1e6d6' }), dashes));
+  // Wave benches facing the lake, between the lights.
+  const benchSpots: Spot[] = [];
+  for (let x = -48; x <= 48; x += 12) benchSpots.push({ x, z: -1.8 });
+  const benches = many(waveBench(), baked, benchSpots);
 
-  // Paths through the park: a long one parallel to the shore and a few cutting across.
-  const path = flat('#d8c7a6');
-  const lay = (w: number, d: number, x: number, z: number, r = 0) => {
-    const m = new Mesh(new PlaneGeometry(w, d).rotateX(-Math.PI / 2), path);
-    m.position.set(x, 0.004, z);
-    m.rotation.y = r;
-    park.add(m);
-  };
-  lay(LEN, 1.6, 0, 17);
-  for (const x of [-20, 2, 22]) lay(1.4, 11, x, 11.5);
-  lay(1.4, 16, -9, 26, 0.5);
-  lay(1.4, 16, 13, 26, -0.4);
+  // 1C rubber running track: a closed loop with two lanes, white lines and low white curbs, and a start line.
+  const track = lambert({ side: DoubleSide, map: tex('#c8623f', 18, [1, 1], specks(['#a74d30', '#e07a55', '#8e3f26'], 2500)) });
+  const half = TRAIL_WIDTH / 2;
+  add(new Mesh(ribbon(-half, half, 0.03), track));
+  const white = lambert({ color: '#f6f3ee', side: DoubleSide });
+  for (const o of [-half + 0.08, 0, half - 0.08]) add(new Mesh(ribbon(o - 0.03, o + 0.03, 0.035), white));
+  for (const o of [-half - 0.12, half]) add(new Mesh(ribbon(o, o + 0.12, 0.06), white));
+  const s0 = TRAIL_PATH[0], s1 = TRAIL_PATH[1];
+  const start = new Mesh(new BoxGeometry(0.12, 0.01, TRAIL_WIDTH), white);
+  start.position.set(s0.x, 0.036, s0.z);
+  start.rotation.y = -Math.atan2(s1.z - s0.z, s1.x - s0.x);
+  add(start);
 
-  // Trees: a straight row along the trail like Queens Quay, then clumps across the park.
+  // 7C Sugar Beach: pale pink-white sand, gently uneven, with a few trails of footprints and rake lines at the back.
+  {
+    const w = BEACH.maxX - BEACH.minX, d = BEACH.maxZ - BEACH.minZ;
+    const g = new PlaneGeometry(w, d, 100, 75).rotateX(-Math.PI / 2);
+    const prints: [number, number][] = [];
+    for (let k = 0; k < 4; k++) {
+      let x = rand() * w - w / 2, z = d / 2 - 1, a = -Math.PI / 2 + (rand() - 0.5);
+      for (let i = 0; i < 40; i++) {
+        a += (rand() - 0.5) * 0.3;
+        x += Math.cos(a) * 0.35;
+        z += Math.sin(a) * 0.35;
+        prints.push([x + (i % 2 ? 0.12 : -0.12) * Math.sin(a), z - (i % 2 ? 0.12 : -0.12) * Math.cos(a)]);
+      }
+    }
+    const pos = g.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      let y = Math.sin(x * 0.35) * Math.cos(z * 0.3) * 0.03 + Math.sin(x * 1.7 + z) * 0.01;
+      for (const [px, pz] of prints) {
+        const q = ((x - px) / 0.18) ** 2 + ((z - pz) / 0.18) ** 2;
+        if (q < 1) y -= 0.03 * (1 - q);
+      }
+      if (z > d / 2 - 3) y += Math.sin(z * 18) * 0.012; // raked along the back
+      pos.setY(i, y);
+    }
+    g.computeVertexNormals();
+    const sand = new Mesh(g, lambert({ map: tex('#f1ddd1', 10, [w / 4, d / 4], specks(['#e2c6b6', '#f8e8de', '#d9b8a6'], 1500)) }));
+    sand.position.set((BEACH.minX + BEACH.maxX) / 2, 0.09, // high enough that no dip shows the grass below
+       (BEACH.minZ + BEACH.maxZ) / 2);
+    add(sand);
+  }
+
+  // The plaza: dark grey stone with a curved edge into the sand, scattered with pale dots.
+  {
+    const cx = BEACH.maxX, cz = BEACH.maxZ, s = new Shape(); // shape space: y = -z
+    s.moveTo(cx + 4, -(cz + 6));
+    s.lineTo(cx - PLAZA_R - 3, -(cz + 6));
+    s.lineTo(cx - PLAZA_R - 3, -cz);
+    s.absarc(cx, -cz, PLAZA_R, Math.PI, Math.PI / 2, true);
+    s.lineTo(cx + 4, -(cz - PLAZA_R));
+    s.lineTo(cx + 4, -(cz + 6));
+    const plaza = new Mesh(new ExtrudeGeometry(s, { depth: 0.08, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2),
+      lambert({ map: tex('#5f6268', 14, [0.25, 0.25]) }));
+    plaza.position.y = 0.08; // above the sand's bumps
+    add(plaza);
+    const dots: Spot[] = [];
+    for (let i = 0; i < 50; i++) {
+      const a = Math.PI / 2 + rand() * Math.PI / 2, r = 2 + rand() * (PLAZA_R - 3);
+      dots.push({ x: cx + Math.cos(a) * r, y: 0.165, z: cz - Math.sin(a) * r });
+    }
+    add(many(new CylinderGeometry(0.1, 0.1, 0.01, 8), new MeshBasicMaterial({ color: '#cfd0d2' }), dots));
+  }
+
+  // About 30 pink umbrellas in loose rows, two Muskoka chairs under each, facing the lake.
+  const umbs: Spot[] = [], chairSpots: Spot[] = [];
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 7; col++) {
+      const x = BEACH.minX + 3 + col * 5.6 + (row % 2) * 2.4 + (rand() - 0.5) * 1.6;
+      const z = BEACH.minZ + 3 + row * 5.4 + (rand() - 0.5) * 1.6;
+      if (x > BEACH.maxX - 2 || inPlaza(x, z) || umbs.length >= 30) continue;
+      umbs.push({ x, z, r: rand() * 3 });
+      for (const side of [-0.6, 0.6]) chairSpots.push({ x: x + side, z: z + 0.3, r: (rand() - 0.5) * 0.5 });
+    }
+  }
+  const umbMesh = new InstancedMesh(umbrella(), baked, umbs.length);
+  add(umbMesh);
+  const chairs = many(muskoka(), baked, chairSpots);
+
+  // Benches and chairs are where people sit: a tap on one sits you there.
+  const seats = new Group();
+  benches.userData.spots = benchSpots;
+  chairs.userData.spots = chairSpots;
+  seats.add(benches, chairs);
+  scene.add(seats);
+
+  // Street maples across the lawn, clear of the track, the beach and the plaza.
   const trees: { x: number; z: number; s: number; r: number; now: number }[] = [];
-  for (let x = -27; x <= 27; x += 6) trees.push({ x, z: GRASS.minZ + 1, s: 1, r: rand() * Math.PI, now: 1 });
-  for (let i = 0; i < 70; i++) {
-    const x = rand() * 56 - 28;
-    const z = GRASS.minZ + 4 + rand() * 26;
-    // keep the paths clear
-    if (Math.abs(z - 17) < 1.8 || [-20, 2, 22].some((px) => Math.abs(x - px) < 1.6 && z < 17)) continue;
-    trees.push({ x, z, s: 0.8 + rand() * 0.6, r: rand() * Math.PI, now: 1 });
+  for (let i = 0; i < 400 && trees.length < 80; i++) {
+    const x = rand() * 114 - 57, z = GRASS.minZ + 3 + rand() * 44;
+    if (onBeach(x, z, 2) || inPlaza(x, z) || nearTrail(x, z, 3.2) || trees.some((t) => Math.hypot(t.x - x, t.z - z) < 3)) continue;
+    trees.push({ x, z, s: 0.85 + rand() * 0.4, r: rand() * Math.PI * 2, now: 1 });
   }
-  const trunks = new InstancedMesh(new CylinderGeometry(0.12, 0.18, 1.6, 6).translate(0, 0.8, 0), flat('#6b4f3a'), trees.length);
-  const crowns = new InstancedMesh(new DodecahedronGeometry(1.1, 0).translate(0, 1.6, 0), flat('#ffffff'), trees.length);
-  const greens = ['#7f9f63', '#6c8f58', '#94ad6c'].map((c) => new Color(c));
-  trees.forEach((_, i) => crowns.setColorAt(i, greens[Math.floor(rand() * 3)]));
-  park.add(trunks, crowns);
+  const treeMesh = new InstancedMesh(maple(), baked, trees.length);
+  add(treeMesh);
+  // Tall things (trees and umbrellas) between the camera and you sink into the ground, so they never hide you.
+  const tall = [
+    { mesh: treeMesh, spots: trees },
+    { mesh: umbMesh, spots: umbs.map((u) => ({ x: u.x, z: u.z, s: 1, r: u.r ?? 0, now: 1 })) },
+  ];
   const o = new Object3D();
-  function placeTrees() {
-    trees.forEach((t, i) => {
-      o.position.set(t.x, 0, t.z);
-      o.rotation.set(0, t.r, 0);
-      o.scale.setScalar(t.s * t.now);
+  function place(t: (typeof tall)[number]) {
+    t.spots.forEach((p, i) => {
+      o.position.set(p.x, 0, p.z);
+      o.rotation.set(0, p.r, 0);
+      o.scale.setScalar(p.s * p.now);
       o.updateMatrix();
-      trunks.setMatrixAt(i, o.matrix);
-      crowns.setMatrixAt(i, o.matrix);
+      t.mesh.setMatrixAt(i, o.matrix);
     });
-    trunks.instanceMatrix.needsUpdate = crowns.instanceMatrix.needsUpdate = true;
+    t.mesh.instanceMatrix.needsUpdate = true;
   }
-  placeTrees();
+  tall.forEach(place);
 
-  // Flower beds by the trail.
-  const flowers: { x: number; y: number; z: number }[] = [];
-  for (let x = -24; x <= 24; x += 12) flowers.push({ x: x + 3, y: 0.15, z: GRASS.minZ + 2.4 });
-  park.add(many(new BoxGeometry(2.4, 0.3, 0.9), flat('#d98c8c'), flowers));
+  // 6B short lawn with flowers: curved grass tufts and small white, yellow and pink flowers.
+  // shortcut: about 1.5 tufts per square metre, spread over the whole lawn; the lawn texture carries the rest.
+  {
+    const tufts: Spot[] = [], flowers: Spot[] = [];
+    while (tufts.length < 7000) {
+      const x = rand() * 118 - 59, z = GRASS.minZ + 0.3 + rand() * 47.5;
+      if (onBeach(x, z) || inPlaza(x, z) || nearTrail(x, z, 1.7)) continue;
+      tufts.push({ x, z, s: 0.7 + rand() * 0.7, r: rand() * 6 });
+      if (tufts.length % 7 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
+    }
+    const greens = ['#6f8f4f', '#88a862', '#7a9460', '#9ab874'].map((c) => new Color(c));
+    add(many(tuft(), lambert({ color: '#ffffff', side: DoubleSide }), tufts, (i) => greens[i % 4]));
+    const blooms = ['#ffffff', '#f5e06b', '#d9a3d9', '#ffffff'].map((c) => new Color(c));
+    add(many(new SphereGeometry(0.03, 6, 4).scale(1, 0.6, 1), lambert({ color: '#ffffff' }), flowers, (i) => blooms[i % 4]));
+  }
+
+  // Queens Quay behind the park, and plain towers along it in beige, glass blue and grey.
+  const road = new Mesh(new BoxGeometry(W, 0.1, 6), lambert({ map: tex('#6d6a6f', 16, [20, 1]) }));
+  road.position.set(0, 0, GRASS.maxZ + 3);
+  add(road);
+  const dashes: Spot[] = [];
+  for (let x = -59; x < 60; x += 3) dashes.push({ x, y: 0.06, z: GRASS.maxZ + 3 });
+  add(many(new BoxGeometry(1.2, 0.01, 0.12), white, dashes));
+  {
+    const cols = ['#d8c3a0', '#7fa3c4', '#9a9ca3', '#c9b48e', '#6f90b3', '#b3b5bb'];
+    let x = -62, i = 0;
+    while (x < 60) {
+      const w = 10 + rand() * 9, d = 12 + rand() * 8, h = 18 + rand() * 60;
+      const b = new Mesh(new BoxGeometry(w - 1.5, h, d), lambert({ color: cols[i++ % cols.length] }));
+      b.position.set(x + w / 2, h / 2, GRASS.maxZ + 7 + d / 2);
+      add(b);
+      x += w;
+    }
+  }
 
   // The islands across the bay: long, low and green, with trees.
-  const islands = flat('#8fa883');
+  const islands = lambert({ color: '#8fa883', flatShading: true });
   for (const [x, w] of [[-45, 50], [20, 70]]) {
     const isl = new Mesh(new BoxGeometry(w, 1.2, 14), islands);
     isl.position.set(x, 0, -75);
-    park.add(isl);
+    add(isl);
   }
-  const far: { x: number; y: number; z: number; s: number }[] = [];
+  const far: Spot[] = [];
   for (let x = -68; x < 55; x += 2.5 + rand() * 2) far.push({ x, y: 1.4, z: -72 - rand() * 6, s: 1.2 + rand() });
-  park.add(many(new DodecahedronGeometry(1.1, 0), flat('#7c9873'), far));
+  add(many(new DodecahedronGeometry(1.1, 0), lambert({ color: '#7c9873', flatShading: true }), far));
 
   scene.add(park);
 
-  // Trees between the camera and you sink into the ground, so they never hide you; they grow back after.
   return {
+    seats,
     update(at: { x: number; z: number }, dt: number) {
-      let moved = false;
-      for (const t of trees) {
-        const goal = t.z > at.z - 1 && t.z < at.z + 11 && Math.abs(t.x - at.x) < 3.5 ? 0 : 1;
-        if (t.now === goal) continue;
-        t.now = goal > t.now ? Math.min(1, t.now + dt * 3) : Math.max(0, t.now - dt * 3);
-        moved = true;
+      for (const t of tall) {
+        let moved = false;
+        for (const p of t.spots) {
+          const goal = p.z > at.z - 1 && p.z < at.z + 11 && Math.abs(p.x - at.x) < 3.5 ? 0 : 1;
+          if (p.now === goal) continue;
+          p.now = goal > p.now ? Math.min(1, p.now + dt * 3) : Math.max(0, p.now - dt * 3);
+          moved = true;
+        }
+        if (moved) place(t);
       }
-      if (moved) placeTrees();
     },
   };
 }

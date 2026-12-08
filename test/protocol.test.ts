@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boatHit, boatSpot, cooled, effort, pace, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
+import {
+  BOARDWALK, TRAIL_LEN, boatHit, boatSpot, cooled, effort, inWalk, pace, parseClient, spend, trailSpot, type Budget,
+} from '../src/protocol.ts';
 
 test('accepts a normal move and rounds it', () => {
   assert.deepEqual(parseClient('{"t":"move","x":1.23456,"z":-2,"s":1}'), { t: 'move', x: 1.23, z: -2, s: 1 });
@@ -20,7 +22,7 @@ test('rejects anything a phone should not send', () => {
     '{"t":"chat","x":0,"z":0,"s":0}', // no chat exists
     '{"t":"move","x":0,"z":-10,"s":0}', // walking in the lake
     '{"t":"move","x":1e9,"z":0,"s":0}', // far away
-    '{"t":"move","x":0,"z":40,"s":0}', // past the grass
+    '{"t":"move","x":0,"z":52,"s":0}', // past the park, on Queens Quay
     '{"t":"move","x":"0","z":0,"s":0}', // wrong type
     '{"t":"move","x":0,"z":0,"s":3}', // not sit / stand
     '{"t":"move","x":0,"z":0,"s":2}', // sitting on the water's edge, away from the water
@@ -95,12 +97,17 @@ test('shaking harder means a faster step, without flipping at the edges', () => 
   assert.deepEqual([0, 1, 2, 3].map((m) => pace(m as 0 | 1 | 2 | 3)), [0, 2.5, 3.75, 5]); // step 1 = the old pace
 });
 
-test('the trail goes back and forth inside the walkable strip', () => {
-  assert.deepEqual(trailSpot(0, 0).x, -28);
-  assert.equal(trailSpot(56, 0).x, 28);
-  assert.equal(trailSpot(60, 0).x, 24);
-  assert.equal(trailSpot(112, 0).x, -28);
-  for (let l = 0; l < 2; l++) assert.ok(trailSpot(0, l).z > 2 && trailSpot(0, l).z < 5);
+test('the trail is a closed loop inside the walkable area', () => {
+  assert.ok(TRAIL_LEN > 250 && TRAIL_LEN < 330);
+  const a = trailSpot(0, 0), b = trailSpot(TRAIL_LEN, 0);
+  assert.ok(Math.hypot(a.x - b.x, a.z - b.z) < 0.01); // one lap brings you back
+  for (let d = 0; d < TRAIL_LEN; d += 1) for (let l = 0; l < 2; l++) {
+    const p = trailSpot(d, l);
+    assert.ok(inWalk(p.x, p.z), `${d} ${l}`);
+    assert.ok(p.z > BOARDWALK.maxZ + 0.5); // never on the boardwalk
+  }
+  const l0 = trailSpot(10, 0), l1 = trailSpot(10, 1);
+  assert.ok(Math.abs(Math.hypot(l0.x - l1.x, l0.z - l1.z) - 1.4) < 0.05); // lanes side by side
 });
 
 test('accepts a character choice', () => {

@@ -1,15 +1,16 @@
 // Shared by the phone and the server. The server trusts nothing a phone sends:
 // every message goes through parseClient before anyone else sees it.
 
-// The ground, in metres, from the lake inland: boardwalk 5 m, running trail 3 m, grass 30 m.
-// x runs along the shore, z toward the lake (negative).
+// The ground, in metres, from the lake inland: a 5 m boardwalk, then the park with Sugar Beach,
+// with the running trail looping through it. 120 m along the shore.
+// x runs along the shore (west to east), z toward the lake (negative).
 export const BOARDWALK = { minZ: -3, maxZ: 2 };
-export const TRAIL = { minZ: 2, maxZ: 5 };
-export const GRASS = { minZ: 5, maxZ: 35 };
-// Where people can walk: all three, kept half a metre in from the edges.
-export const WALK = { minX: -28, maxX: 28, minZ: BOARDWALK.minZ + 0.5, maxZ: GRASS.maxZ - 0.5 };
+export const GRASS = { minZ: 2, maxZ: 50 }; // the park; Queens Quay runs behind it
+export const BEACH = { minX: 5, maxX: 45, minZ: 8, maxZ: 38 }; // Sugar Beach, 40 x 30 m of sand
+// Where people can walk: everything, kept half a metre in from the edges.
+export const WALK = { minX: -58, maxX: 58, minZ: BOARDWALK.minZ + 0.5, maxZ: GRASS.maxZ - 0.5 };
 // Where stones can land: the lake in front of the boardwalk.
-export const LAKE = { minX: -40, maxX: 40, minZ: -30, maxZ: -3 };
+export const LAKE = { minX: -60, maxX: 60, minZ: -30, maxZ: -3 };
 export const STONE_REACH = 20; // metres from where you stand
 export const MAX_PEOPLE = 30; // per waterfront, from any mix of Wi-Fi and mobile data (no per-address limit)
 export const MAX_MSGS_PER_SEC = 10;
@@ -116,11 +117,43 @@ export function boatHit<B extends { x: number; born: number; f?: 1 }>(boats: B[]
   return best;
 }
 
-// The trail is run back and forth: metres run -> x along the shore. Pairs run side by side.
+// The running trail: one closed loop, along the shore, around the east end of Sugar Beach, back west behind it
+// and winding through the park. These are its bends; a smooth curve runs through them.
+const BENDS: [number, number][] = [
+  [-52, 5], [-30, 4.4], [-8, 4.9], [15, 4.4], [40, 4.7], [53, 8], [54, 25], [52, 45], [30, 47.5], [10, 44],
+  [-4, 36], [-16, 42], [-30, 34], [-40, 40], [-54, 30], [-55, 14],
+];
+// The loop as many short straight pieces (a closed Catmull-Rom curve), and the distance along it at each point.
+export const TRAIL_PATH: { x: number; z: number }[] = [];
+const along: number[] = [];
+for (let i = 0; i < BENDS.length; i++) {
+  const [a, b, c, d] = [-1, 0, 1, 2].map((k) => BENDS[(i + k + BENDS.length) % BENDS.length]);
+  for (let j = 0; j < 24; j++) {
+    const t = j / 24, t2 = t * t, t3 = t2 * t;
+    const f = (p: number, q: number, r: number, s: number) =>
+      0.5 * (2 * q + (r - p) * t + (2 * p - 5 * q + 4 * r - s) * t2 + (3 * q - p - 3 * r + s) * t3);
+    TRAIL_PATH.push({ x: f(a[0], b[0], c[0], d[0]), z: f(a[1], b[1], c[1], d[1]) });
+  }
+}
+TRAIL_PATH.push(TRAIL_PATH[0]);
+TRAIL_PATH.forEach((p, i) => along.push(i ? along[i - 1] + Math.hypot(p.x - TRAIL_PATH[i - 1].x, p.z - TRAIL_PATH[i - 1].z) : 0));
+export const TRAIL_LEN = along[along.length - 1]; // about 290 m a lap
+export const TRAIL_WIDTH = 3;
+
+// Metres run -> where on the loop. Pairs run side by side: lane 0 on the inside of the lane line, lane 1 outside.
 export function trailSpot(d: number, lane: number) {
-  const len = WALK.maxX - WALK.minX;
-  const t = d % (2 * len);
-  return { x: t < len ? WALK.minX + t : WALK.maxX - (t - len), z: TRAIL.minZ + 1 + lane }; // lanes 0 and 1: two side by side
+  const s = ((d % TRAIL_LEN) + TRAIL_LEN) % TRAIL_LEN;
+  let lo = 0, hi = along.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (along[mid] <= s) lo = mid;
+    else hi = mid;
+  }
+  const a = TRAIL_PATH[lo], b = TRAIL_PATH[hi];
+  const len = along[hi] - along[lo] || 1;
+  const t = (s - along[lo]) / len;
+  const side = lane ? 0.7 : -0.7; // to the right of the way you're running, or the left
+  return { x: a.x + (b.x - a.x) * t - ((b.z - a.z) / len) * side, z: a.z + (b.z - a.z) * t + ((b.x - a.x) / len) * side };
 }
 
 // The only messages a phone may send. Anything else, or any extra field, is dropped.

@@ -115,8 +115,9 @@ function runStep(w: Walker, r: Runner & { at: number }, dt: number) {
   const spot = trailSpot(d, r.l);
   const p = w.body.position;
   const k = Math.min(1, dt * 4);
-  // Facing along the trail, whichever way this leg of it goes.
-  w.body.rotation.y = trailSpot(d + 0.1, r.l).x > spot.x ? Math.PI / 2 : -Math.PI / 2;
+  // Facing along the trail as it bends.
+  const ahead = trailSpot(d + 0.5, r.l);
+  w.body.rotation.y = Math.atan2(ahead.x - spot.x, ahead.z - spot.z);
   p.x += (spot.x - p.x) * k;
   p.z += (spot.z - p.z) * k;
 }
@@ -336,7 +337,8 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   if (hit.object === lake) return;
   let obj: Object3D | null = hit.object;
   while (obj && !benches.includes(obj as Group)) obj = obj.parent;
-  const p = obj ? obj.position : hit.point;
+  // Seats are drawn many to a mesh: sit on the one that was tapped.
+  const p = obj ? (hit.object.userData.spots?.[hit.instanceId ?? -1] ?? hit.point) : hit.point;
   setGoal(me, { ...clampToWalk(p.x, p.z), s: obj ? 1 : 0 });
   send({ t: 'move', ...me.goal });
   tapMark.position.set(me.goal.x, 0.01, me.goal.z);
