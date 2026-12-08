@@ -1,11 +1,9 @@
 import { GLASS, LIGHT_TEXT } from './style';
 import { ICONS } from './icons';
-import { RUN_MINUTES, type ClientMsg, type Effort, type Thumb } from './protocol';
+import { RUN_MINUTES, effort, type ClientMsg, type Effort, type Thumb } from './protocol';
 
 // Run Together, the phone side: raised thumbs, the host's choices, the time left, and whether you're moving.
 // The phone never says how far; it only says how hard it's shaking, in steps 0 (resting) to 3.
-const MOVING_SPREAD = 1.8; // m/s²: how much the phone must shake (spread of readings over 2 s) to count as moving;
-// each further 1.8 is one step faster, up to 3 steps.
 const OVERDUE_MS = 3000; // if the room hasn't ended the run this long after time is up, nudge it
 const font = `${LIGHT_TEXT}font-size:15px;`;
 const pill = `padding:10px 16px;${GLASS}`;
@@ -52,7 +50,7 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
   const lobby = panel('bottom:120px;');
   const timer = panel('top:16px;');
   const toast = panel('top:76px;pointer-events:none;'); // below the timer
-  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 2)); // an easy jog // for phones without a motion sensor
+  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 1)); // for phones without a motion sensor: an easy jog
   const clock = text('');
   clock.style.padding = '10px 4px';
   const quit = button('Leave run', () => send({ t: 'quit' }));
@@ -126,7 +124,7 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     picked = t;
     const mean = samples.reduce((n, s) => n + s.a, 0) / samples.length;
     const spread = Math.sqrt(samples.reduce((n, s) => n + (s.a - mean) ** 2, 0) / samples.length);
-    setMoving(Math.min(3, Math.floor(spread / MOVING_SPREAD)) as Effort);
+    setMoving(effort(spread, moving));
   });
 
   // Keep the screen on during a run; a locked phone stops the page.

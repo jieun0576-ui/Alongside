@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS, RUN_PACE,
+  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS,
   STONE_EVERY_MS, STONE_REACH,
-  cooled, isId, type Effort, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
+  cooled, isId, type Effort, pace, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
 } from '../src/protocol';
 
 // What the room remembers about each socket. The address never leaves the server.
@@ -26,7 +26,7 @@ interface Env {
 
 // Where a runner is right now: distance grows faster the harder their phone shakes, and not at all at rest.
 function runner(p: Person, r: Run, now: number, away = false): Runner {
-  const d = r.d + (RUN_PACE * r.m * (now - r.since)) / 1000;
+  const d = r.d + (pace(r.m) * (now - r.since)) / 1000;
   return { id: p.id, d: Math.round(d * 100) / 100, m: r.m, l: r.l, ...(away ? { a: 1 as const } : {}) };
 }
 

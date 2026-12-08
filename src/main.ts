@@ -17,7 +17,7 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
+  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, pace, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -106,12 +106,12 @@ function step(w: Walker, dt: number) {
   }
   if (!w.look) return;
   play(w.look, (w.hopUntil ?? 0) > performance.now() ? 'jump' : w.seated ? 'sit' : w.run ? (w.run.m ? 'sprint' : 'idle') : w.arrived ? 'idle' : 'walk');
-  w.look.mixer.update(w.run?.m ? (dt * w.run.m) / 2 : dt); // legs keep up with the pace
+  w.look.mixer.update(w.run?.m ? (dt * pace(w.run.m)) / RUN_PACE : dt); // legs keep up with the pace
 }
 
 // Runners glide to their spot on the trail; it moves on faster the harder their phone shakes.
 function runStep(w: Walker, r: Runner & { at: number }, dt: number) {
-  const d = r.d + (RUN_PACE * r.m * (performance.now() - r.at)) / 1000;
+  const d = r.d + (pace(r.m) * (performance.now() - r.at)) / 1000;
   const spot = trailSpot(d, r.l);
   const p = w.body.position;
   const k = Math.min(1, dt * 4);
