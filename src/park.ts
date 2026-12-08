@@ -202,6 +202,87 @@ function tuft() {
   return m;
 }
 
+// Which plaza design to show while Hoon picks one (A, B or C); add #plaza=B to the address to preview another.
+// shortcut: drop the other two once one is chosen.
+const PLAZA_STYLE = (location.hash.match(/plaza=([ABC])/)?.[1] ?? 'A') as 'A' | 'B' | 'C';
+
+// The plaza in the inland east corner of the beach: a quarter circle bulging into the sand, plus a strip on two sides.
+function plazaShape(r: number) {
+  const cx = BEACH.maxX, cz = BEACH.maxZ, s = new Shape(); // shape space: y = -z
+  s.moveTo(cx + 4, -(cz + 6));
+  s.lineTo(cx - r - 3, -(cz + 6));
+  s.lineTo(cx - r - 3, -cz);
+  s.absarc(cx, -cz, r, Math.PI, Math.PI / 2, true);
+  s.lineTo(cx + 4, -(cz - r));
+  s.lineTo(cx + 4, -(cz + 6));
+  return s;
+}
+// A quarter ring around the plaza's corner, from radius r0 to r1, h tall, its top at y.
+function quarterRing(r0: number, r1: number, h: number, y: number) {
+  const cx = BEACH.maxX, cz = BEACH.maxZ, s = new Shape();
+  s.absarc(cx, -cz, r1, Math.PI, Math.PI / 2, true);
+  s.absarc(cx, -cz, r0, Math.PI / 2, Math.PI, false);
+  return new ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2).translate(0, y - h, 0);
+}
+function plaza(style: 'A' | 'B' | 'C') {
+  const pr = seeded(99), g = new Group();
+  const cx = BEACH.maxX, cz = BEACH.maxZ;
+  const slab = (colour: string, joints: string) => {
+    const m = new Mesh(new ExtrudeGeometry(plazaShape(PLAZA_R), { depth: 0.08, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2),
+      lambert({ map: tex(colour, 10, [0.5, 0.5], (c, n) => {
+        c.strokeStyle = joints; c.lineWidth = 1;
+        for (let i = 0; i <= n; i += 16) { c.beginPath(); c.moveTo(0, i); c.lineTo(n, i); c.stroke(); c.beginPath(); c.moveTo(i, 0); c.lineTo(i, n); c.stroke(); }
+      }) }));
+    m.position.y = 0.08; // above the sand's bumps
+    return m;
+  };
+  const inQuarter = () => { const a = Math.PI / 2 + pr() * Math.PI / 2, r = 1.5 + pr() * (PLAZA_R - 2.5); return { x: cx + Math.cos(a) * r, z: cz - Math.sin(a) * r }; };
+  if (style === 'A') {
+    // Constellation: dark granite pavers, pale stars joined by thin lines, like Sugar Beach's own plaza.
+    g.add(slab('#55585e', 'rgba(255,255,255,.07)'));
+    const stars = Array.from({ length: 22 }, inQuarter);
+    g.add(many(new CylinderGeometry(0.14, 0.14, 0.01, 10), new MeshBasicMaterial({ color: '#e4e5e7' }), stars.map((p) => ({ ...p, y: 0.165, s: 0.6 + pr() * 0.8 }))));
+    const line = new MeshBasicMaterial({ color: '#b9bcc2' });
+    stars.forEach((p, i) => {
+      const q = stars.filter((_, j) => j !== i).sort((u, v) => Math.hypot(u.x - p.x, u.z - p.z) - Math.hypot(v.x - p.x, v.z - p.z))[0];
+      const l = Math.hypot(q.x - p.x, q.z - p.z);
+      const m = new Mesh(new BoxGeometry(l, 0.005, 0.04), line);
+      m.position.set((p.x + q.x) / 2, 0.163, (p.z + q.z) / 2);
+      m.rotation.y = -Math.atan2(q.z - p.z, q.x - p.x);
+      g.add(m);
+    });
+  } else if (style === 'B') {
+    // Granite terraces: pale stone with two curved stone steps to sit on, facing the sand, and round planters.
+    g.add(slab('#a9a49c', 'rgba(60,50,40,.18)'));
+    const stone = lambert({ map: tex('#cdc7bd', 10, [2, 2], specks(['#a9a39a', '#e2ddd5'], 800)) });
+    g.add(new Mesh(quarterRing(PLAZA_R - 1.4, PLAZA_R - 0.5, 0.25, 0.41), stone), new Mesh(quarterRing(PLAZA_R - 3.4, PLAZA_R - 2.5, 0.25, 0.41), stone));
+    const pots = [{ x: cx - 4, z: cz - 3 }, { x: cx - 1.5, z: cz + 2.5 }, { x: cx + 2, z: cz - 1 }];
+    g.add(many(new CylinderGeometry(1.1, 1.2, 0.5, 18).translate(0, 0.25, 0), stone, pots.map((p) => ({ ...p, y: 0.16 }))));
+    g.add(many(new CylinderGeometry(1, 1, 0.02, 18), lambert({ color: '#5a4636' }), pots.map((p) => ({ ...p, y: 0.67 }))));
+    const bush: Spot[] = [];
+    pots.forEach((p) => { for (let i = 0; i < 6; i++) bush.push({ x: p.x + (pr() - 0.5) * 1.2, y: 0.85 + pr() * 0.3, z: p.z + (pr() - 0.5) * 1.2, s: 0.35 + pr() * 0.2 }); });
+    g.add(many(new IcosahedronGeometry(1, 0), lambert({ color: '#7f9f58', flatShading: true }), bush));
+  } else {
+    // Fountain plaza: dark stone, a shallow round pool with a ring of low jets, and granite blocks to sit on around it.
+    g.add(slab('#4f5257', 'rgba(255,255,255,.06)'));
+    const px = cx - 4, pz = cz - 4;
+    const rim = new Mesh(new CylinderGeometry(3.2, 3.3, 0.3, 32), lambert({ color: '#c9c3b8' }));
+    rim.position.set(px, 0.31, pz);
+    const water = new Mesh(new CylinderGeometry(2.9, 2.9, 0.02, 32), lambert({ color: '#9fc0d4', emissive: '#2a4a5c' }));
+    water.position.set(px, 0.47, pz);
+    g.add(rim, water);
+    const jets: Spot[] = [];
+    for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; jets.push({ x: px + Math.cos(a) * 1.8, y: 0.48, z: pz + Math.sin(a) * 1.8 }); }
+    jets.push({ x: px, y: 0.48, z: pz, s: 1.7 });
+    const spray = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55, depthWrite: false });
+    g.add(many(new ConeGeometry(0.12, 1.1, 8).rotateX(Math.PI).translate(0, 0.55, 0), spray, jets));
+    const blocks: Spot[] = [];
+    for (let i = 0; i < 5; i++) { const a = 0.25 + (i / 4) * (Math.PI - 0.5); blocks.push({ x: px + Math.cos(a) * 4.4, y: 0.16, z: pz + Math.sin(a) * 4.4, r: -Math.atan2(Math.cos(a), -Math.sin(a)) }); } // on the inland side
+    g.add(many(new BoxGeometry(1.6, 0.45, 0.6).translate(0, 0.225, 0), lambert({ color: '#c9c3b8' }), blocks));
+  }
+  return g;
+}
+
 export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   rand = seeded(7);
   const park = new Group();
@@ -323,26 +404,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     add(fringe);
   }
 
-  // The plaza: dark grey stone with a curved edge into the sand, scattered with pale dots.
-  {
-    const cx = BEACH.maxX, cz = BEACH.maxZ, s = new Shape(); // shape space: y = -z
-    s.moveTo(cx + 4, -(cz + 6));
-    s.lineTo(cx - PLAZA_R - 3, -(cz + 6));
-    s.lineTo(cx - PLAZA_R - 3, -cz);
-    s.absarc(cx, -cz, PLAZA_R, Math.PI, Math.PI / 2, true);
-    s.lineTo(cx + 4, -(cz - PLAZA_R));
-    s.lineTo(cx + 4, -(cz + 6));
-    const plaza = new Mesh(new ExtrudeGeometry(s, { depth: 0.08, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2),
-      lambert({ map: tex('#5f6268', 14, [0.25, 0.25]) }));
-    plaza.position.y = 0.08; // above the sand's bumps
-    add(plaza);
-    const dots: Spot[] = [];
-    for (let i = 0; i < 50; i++) {
-      const a = Math.PI / 2 + rand() * Math.PI / 2, r = 2 + rand() * (PLAZA_R - 3);
-      dots.push({ x: cx + Math.cos(a) * r, y: 0.165, z: cz - Math.sin(a) * r });
-    }
-    add(many(new CylinderGeometry(0.1, 0.1, 0.01, 8), new MeshBasicMaterial({ color: '#cfd0d2' }), dots));
-  }
+  add(plaza(PLAZA_STYLE));
 
   // About 30 pink umbrellas in loose rows, two Muskoka chairs under each, facing the lake.
   const umbs: Spot[] = [], chairSpots: Spot[] = [];
