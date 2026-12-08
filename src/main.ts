@@ -194,6 +194,7 @@ const send = connect(
       m.runners.forEach(setRunner);
       run.onWelcome(m.thumbs);
       if (!boatsLoaded) m.boats.forEach(life.addBoat); // boats already afloat when you arrive
+      else for (const b of m.boats) if (b.f) life.bloom(b.n, -10); // bloomed while you were away: already open
       boatsLoaded = true;
     } else if (m.t === 'join') {
       removeOther(m.id);
