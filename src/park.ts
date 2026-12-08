@@ -213,7 +213,6 @@ function tuft() {
 
 // The plaza: lawn flush with the park, a round gravel clearing with a campfire in the middle and log seats
 // around it, and soft grass hills outside.
-// shortcut: the hills are only scenery; avatars walk through them at ground height.
 const PLAZA_X = PLAZA.x, PLAZA_Z = PLAZA.z;
 function plaza() {
   const g = new Group();
@@ -247,7 +246,7 @@ function plaza() {
     blades.push({ x: m.x + Math.cos(a) * d * 2.4, z: m.z + Math.sin(a) * d * 2, y: Math.sqrt(1 - d * d) * 0.8, r: br() * 6 });
   }
   g.add(many(tuft(), lambert({ color: '#7a9460', side: DoubleSide }), blades));
-  return { g, logSeats, logs };
+  return { g, logSeats, logs, hills };
 }
 
 export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
@@ -411,7 +410,9 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   for (const l of lights) blockers.push({ x: l.x, z: l.z, r: 0.25 });
   for (const u of umbs) blockers.push({ x: u.x, z: u.z, r: 0.2 });
   for (const b of benchSpots) for (const dx of [-1.5, -0.5, 0.5, 1.5]) blockers.push({ x: b.x + dx, z: b.z, r: 0.45 });
-  for (const c of chairSpots) blockers.push({ x: c.x, z: c.z, r: 0.45 });
+  for (const c of chairSpots) blockers.push({ x: c.x, z: c.z - 0.05, r: 0.55 }); // the whole chair, arms included
+  // The grass hills (2.6 x 2.2 m ovals): one big circle in the middle and a smaller one toward each end.
+  for (const h of fire.hills) blockers.push({ x: h.x, z: h.z, r: 2.1 }, { x: h.x - 1.1, z: h.z, r: 1.5 }, { x: h.x + 1.1, z: h.z, r: 1.5 });
   for (const l of fire.logs) {
     const a = l.r!; // the log lies along its local x
     for (const k of [-0.45, 0.45]) blockers.push({ x: l.x + Math.cos(a) * k, z: l.z - Math.sin(a) * k, r: 0.35 });
