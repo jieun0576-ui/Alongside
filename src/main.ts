@@ -106,12 +106,12 @@ function step(w: Walker, dt: number) {
   }
   if (!w.look) return;
   play(w.look, (w.hopUntil ?? 0) > performance.now() ? 'jump' : w.seated ? 'sit' : w.run ? (w.run.m ? 'sprint' : 'idle') : w.arrived ? 'idle' : 'walk');
-  w.look.mixer.update(dt);
+  w.look.mixer.update(w.run?.m ? (dt * w.run.m) / 2 : dt); // legs keep up with the pace
 }
 
-// Runners glide to their spot on the trail; it moves on at a steady pace while their phone says moving.
+// Runners glide to their spot on the trail; it moves on faster the harder their phone shakes.
 function runStep(w: Walker, r: Runner & { at: number }, dt: number) {
-  const d = r.d + (r.m ? (RUN_PACE * (performance.now() - r.at)) / 1000 : 0);
+  const d = r.d + (RUN_PACE * r.m * (performance.now() - r.at)) / 1000;
   const spot = trailSpot(d, r.l);
   const p = w.body.position;
   const k = Math.min(1, dt * 4);
@@ -158,7 +158,7 @@ let allMoving = false;
 // Everyone in your run moving at once: a soft chime, then quiet until it happens again.
 function checkTogether() {
   const ids = runIds.filter(Boolean);
-  const all = ids.length > 1 && ids.every((id) => (id === myId ? me : others.get(id))?.run?.m === 1);
+  const all = ids.length > 1 && ids.every((id) => (id === myId ? me : others.get(id))?.run?.m);
   if (all && !allMoving) run.feel();
   allMoving = all;
 }
@@ -399,11 +399,9 @@ for (const [i, colour] of BOAT_COLOURS.entries()) {
     guide?.used();
     palette.style.display = 'none';
     boatButton.disabled = true; // one boat per 10 s, same as the server allows
-    boatButton.style.opacity = '0.5';
-    setTimeout(() => {
-      boatButton.disabled = false;
-      boatButton.style.opacity = '1';
-    }, BOAT_EVERY_MS);
+    // The button fades back in as the wait runs out: how see-through it is shows the time left.
+    boatButton.animate([{ opacity: 0.15 }, { opacity: 1 }], { duration: BOAT_EVERY_MS });
+    setTimeout(() => (boatButton.disabled = false), BOAT_EVERY_MS);
   };
   palette.appendChild(dot);
 }
@@ -469,7 +467,7 @@ function update(dt: number) {
   gulls.update(dt);
   // The lake: loudest at the water's edge, fading to a murmur 20 m inland.
   hold('wave', true, 0.15 + 0.85 * Math.min(1, Math.max(0, 1 - (me.body.position.z - BOARDWALK.minZ) / 20)));
-  hold('walk', me.run ? me.run.m === 1 : !me.arrived, 1.6); // your own footsteps while you walk or run
+  hold('walk', me.run ? me.run.m > 0 : !me.arrived, 1.6); // your own footsteps while you walk or run
   life.update(dt);
   stones.update(dt);
   run.update(dt);

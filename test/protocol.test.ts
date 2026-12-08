@@ -63,13 +63,14 @@ test('boats and stones wait for their cool-down', () => {
   assert.equal(cooled(1_000, 11_000, 10_000), true);
 });
 
-test('run messages: only real ids, set durations and on/off motion', () => {
+test('run messages: only real ids, set durations and motion levels 0-3', () => {
   const id = '123e4567-e89b-12d3-a456-426614174000';
   assert.deepEqual(parseClient('{"t":"raise"}'), { t: 'raise' });
   assert.deepEqual(parseClient(`{"t":"join","id":"${id}"}`), { t: 'join', id });
   assert.deepEqual(parseClient('{"t":"start","d":10}'), { t: 'start', d: 10 });
   assert.deepEqual(parseClient('{"t":"start","d":7}'), { t: 'start', d: 7 });
   assert.deepEqual(parseClient('{"t":"motion","m":1}'), { t: 'motion', m: 1 });
+  assert.deepEqual(parseClient('{"t":"motion","m":3}'), { t: 'motion', m: 3 });
   assert.deepEqual(parseClient('{"t":"quit","x":1}'), { t: 'quit' });
   for (const bad of [
     '{"t":"start","d":4}', // shorter than 5 minutes
@@ -77,7 +78,9 @@ test('run messages: only real ids, set durations and on/off motion', () => {
     '{"t":"start","d":7.5}', // whole minutes only
     '{"t":"join","id":"<b>hi</b>"}', // not an id
     '{"t":"join","id":5}',
-    '{"t":"motion","m":2}',
+    '{"t":"motion","m":4}', // faster than the fastest step
+    '{"t":"motion","m":1.5}',
+    '{"t":"motion","m":"2"}',
   ]) assert.equal(parseClient(bad), null, bad);
 });
 
