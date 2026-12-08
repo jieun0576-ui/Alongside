@@ -279,13 +279,48 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
         if (q < 1) y -= 0.03 * (1 - q);
       }
       if (z > d / 2 - 3) y += Math.sin(z * 18) * 0.012; // raked along the back
-      pos.setY(i, y);
+      // The last metre slopes down to the lawn, so the sand has no hard step at its edge.
+      const e = Math.min(1, (Math.min(x + w / 2, w / 2 - x, z + d / 2, d / 2 - z)) / 1.2);
+      pos.setY(i, Math.max(y * e - 0.08 * (1 - e), -0.08));
     }
     g.computeVertexNormals();
-    const sand = new Mesh(g, lambert({ map: tex('#f1ddd1', 10, [w / 4, d / 4], specks(['#e2c6b6', '#f8e8de', '#d9b8a6'], 1500)) }));
-    sand.position.set((BEACH.minX + BEACH.maxX) / 2, 0.09, // high enough that no dip shows the grass below
-       (BEACH.minZ + BEACH.maxZ) / 2);
+    const sandTex = tex('#f1ddd1', 10, [w / 4, d / 4], specks(['#e2c6b6', '#f8e8de', '#d9b8a6'], 1500));
+    const sand = new Mesh(g, lambert({ map: sandTex }));
+    sand.position.set((BEACH.minX + BEACH.maxX) / 2, 0.09, (BEACH.minZ + BEACH.maxZ) / 2); // high enough that no dip shows the grass
     add(sand);
+    // Around the sand, a ragged band about 2 m wide where it thins out into the grass: sand-coloured, fading to clear.
+    const ring: { x: number; z: number; nx: number; nz: number }[] = [];
+    const corners: [number, number, number][] = [[w / 2, -d / 2, -Math.PI / 2], [w / 2, d / 2, 0], [-w / 2, d / 2, Math.PI / 2], [-w / 2, -d / 2, Math.PI]];
+    corners.forEach(([cx, cz, a0], k) => {
+      const [nx0, nz0] = [corners[(k + 3) % 4][0], corners[(k + 3) % 4][1]]; // previous corner: walk the side to this one
+      const len = Math.hypot(cx - nx0, cz - nz0);
+      for (let t = 0; t < len; t += 0.5) {
+        const u = t / len;
+        ring.push({ x: nx0 + (cx - nx0) * u, z: nz0 + (cz - nz0) * u, nx: Math.cos(a0), nz: Math.sin(a0) });
+      }
+      for (let j = 0; j <= 6; j++) { const a = a0 + (j / 6) * (Math.PI / 2); ring.push({ x: cx, z: cz, nx: Math.cos(a), nz: Math.sin(a) }); }
+    });
+    const fp: number[] = [], fc: number[] = [], fuv: number[] = [], fi: number[] = [];
+    ring.forEach((r, i) => {
+      const out = 1.6 + Math.sin(i * 0.37) * 0.5 + Math.sin(i * 1.3) * 0.25; // ragged outer edge
+      for (const [o, alpha] of [[-0.6, 1], [out * 0.45, 0.6], [out, 0]] as const) {
+        fp.push(r.x + r.nx * o, 0.012 + 0.004 * alpha, r.z + r.nz * o);
+        fc.push(1, 1, 1, alpha);
+        fuv.push((r.x + r.nx * o) / 4, (r.z + r.nz * o) / 4);
+      }
+      const j = (i + 1) % ring.length;
+      for (let k = 0; k < 2; k++) fi.push(i * 3 + k, j * 3 + k, i * 3 + k + 1, i * 3 + k + 1, j * 3 + k, j * 3 + k + 1);
+    });
+    const fg = new BufferGeometry();
+    fg.setAttribute('position', new Float32BufferAttribute(fp, 3));
+    fg.setAttribute('color', new Float32BufferAttribute(fc, 4));
+    fg.setAttribute('uv', new Float32BufferAttribute(fuv, 2));
+    fg.setIndex(fi);
+    fg.computeVertexNormals();
+    const fringe = new Mesh(fg, lambert({ map: sandTex.clone(), vertexColors: true, transparent: true, depthWrite: false, side: DoubleSide }));
+    fringe.material.map!.repeat.set(1, 1);
+    fringe.position.copy(sand.position).setY(0);
+    add(fringe);
   }
 
   // The plaza: dark grey stone with a curved edge into the sand, scattered with pale dots.
@@ -364,7 +399,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     const tufts: Spot[] = [], flowers: Spot[] = [];
     while (tufts.length < 7000) {
       const x = rand() * 118 - 59, z = GRASS.minZ + 0.3 + rand() * 47.5;
-      if (onBeach(x, z) || inPlaza(x, z) || nearTrail(x, z, 1.7)) continue;
+      if (onBeach(x, z, rand() * 2) || inPlaza(x, z) || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
       tufts.push({ x, z, s: 0.7 + rand() * 0.7, r: rand() * 6 });
       if (tufts.length % 7 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
     }
