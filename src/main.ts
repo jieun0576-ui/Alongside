@@ -379,8 +379,8 @@ function setAiming(on: boolean) {
   aiming = on;
   stoneButton.innerHTML = aiming ? ICONS.done : ICONS.stone;
   stoneButton.ariaLabel = aiming ? 'Done' : 'Throw a stone';
-  sitButton.style.display = aiming ? 'none' : '';
-  boatButton.style.display = aiming ? 'none' : '';
+  sitButton.style.display = aiming ? 'none' : 'flex'; // 'flex' keeps the icon centred ('' would drop it)
+  boatButton.style.display = aiming ? 'none' : 'flex';
   arrow.style.display = aiming ? 'block' : 'none';
   palette.style.display = 'none';
   if (aiming) stones.aim(hand(), me.body.position.x, -8); // start straight out in front of you
@@ -399,9 +399,17 @@ for (const [i, colour] of BOAT_COLOURS.entries()) {
     guide?.used();
     palette.style.display = 'none';
     boatButton.disabled = true; // one boat per 10 s, same as the server allows
-    // The button fades back in as the wait runs out: how see-through it is shows the time left.
-    boatButton.animate([{ opacity: 0.15 }, { opacity: 1 }], { duration: BOAT_EVERY_MS });
-    setTimeout(() => (boatButton.disabled = false), BOAT_EVERY_MS);
+    // While you wait, the button is see-through and fills back up from the bottom: the solid part shows how far along.
+    const mask = 'linear-gradient(to top, #000 50%, #0003 50%) 0 0 / 100% 200%';
+    boatButton.style.setProperty('mask', mask);
+    boatButton.style.setProperty('-webkit-mask', mask);
+    const fill = [{ maskPosition: '0 0', webkitMaskPosition: '0 0' }, { maskPosition: '0 100%', webkitMaskPosition: '0 100%' }];
+    boatButton.animate(fill, { duration: BOAT_EVERY_MS });
+    setTimeout(() => {
+      boatButton.disabled = false;
+      boatButton.style.removeProperty('mask');
+      boatButton.style.removeProperty('-webkit-mask');
+    }, BOAT_EVERY_MS);
   };
   palette.appendChild(dot);
 }
