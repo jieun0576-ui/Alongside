@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boatHit, boatSpot, cooled, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
+import { boatHit, boatSpot, cooled, effort, pace, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
 
 test('accepts a normal move and rounds it', () => {
   assert.deepEqual(parseClient('{"t":"move","x":1.23456,"z":-2,"s":1}'), { t: 'move', x: 1.23, z: -2, s: 1 });
@@ -63,13 +63,14 @@ test('boats and stones wait for their cool-down', () => {
   assert.equal(cooled(1_000, 11_000, 10_000), true);
 });
 
-test('run messages: only real ids, set durations and on/off motion', () => {
+test('run messages: only real ids, set durations and motion levels 0-3', () => {
   const id = '123e4567-e89b-12d3-a456-426614174000';
   assert.deepEqual(parseClient('{"t":"raise"}'), { t: 'raise' });
   assert.deepEqual(parseClient(`{"t":"join","id":"${id}"}`), { t: 'join', id });
   assert.deepEqual(parseClient('{"t":"start","d":10}'), { t: 'start', d: 10 });
   assert.deepEqual(parseClient('{"t":"start","d":7}'), { t: 'start', d: 7 });
   assert.deepEqual(parseClient('{"t":"motion","m":1}'), { t: 'motion', m: 1 });
+  assert.deepEqual(parseClient('{"t":"motion","m":3}'), { t: 'motion', m: 3 });
   assert.deepEqual(parseClient('{"t":"quit","x":1}'), { t: 'quit' });
   for (const bad of [
     '{"t":"start","d":4}', // shorter than 5 minutes
@@ -77,8 +78,21 @@ test('run messages: only real ids, set durations and on/off motion', () => {
     '{"t":"start","d":7.5}', // whole minutes only
     '{"t":"join","id":"<b>hi</b>"}', // not an id
     '{"t":"join","id":5}',
-    '{"t":"motion","m":2}',
+    '{"t":"motion","m":4}', // faster than the fastest step
+    '{"t":"motion","m":1.5}',
+    '{"t":"motion","m":"2"}',
   ]) assert.equal(parseClient(bad), null, bad);
+});
+
+test('shaking harder means a faster step, without flipping at the edges', () => {
+  assert.equal(effort(1.0, 0), 0); // barely moving
+  assert.equal(effort(2.5, 0), 1);
+  assert.equal(effort(4.5, 1), 2);
+  assert.equal(effort(20, 0), 3); // capped at 3
+  assert.equal(effort(3.65, 1), 1); // just past the 1→2 edge: stays 1
+  assert.equal(effort(3.55, 2), 2); // just below it: stays 2
+  assert.equal(effort(3.0, 2), 1); // clearly below: drops
+  assert.deepEqual([0, 1, 2, 3].map((m) => pace(m as 0 | 1 | 2 | 3)), [0, 2.5, 3.75, 5]); // step 1 = the old pace
 });
 
 test('the trail goes back and forth inside the walkable strip', () => {

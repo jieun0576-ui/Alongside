@@ -17,7 +17,7 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
+  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -106,12 +106,12 @@ function step(w: Walker, dt: number) {
   }
   if (!w.look) return;
   play(w.look, (w.hopUntil ?? 0) > performance.now() ? 'jump' : w.seated ? 'sit' : w.run ? (w.run.m ? 'sprint' : 'idle') : w.arrived ? 'idle' : 'walk');
-  w.look.mixer.update(dt);
+  w.look.mixer.update(w.run?.m ? (dt * pace(w.run.m)) / RUN_PACE : dt); // legs keep up with the pace
 }
 
-// Runners glide to their spot on the trail; it moves on at a steady pace while their phone says moving.
+// Runners glide to their spot on the trail; it moves on faster the harder their phone shakes.
 function runStep(w: Walker, r: Runner & { at: number }, dt: number) {
-  const d = r.d + (r.m ? (RUN_PACE * (performance.now() - r.at)) / 1000 : 0);
+  const d = r.d + (pace(r.m) * (performance.now() - r.at)) / 1000;
   const spot = trailSpot(d, r.l);
   const p = w.body.position;
   const k = Math.min(1, dt * 4);
@@ -158,7 +158,7 @@ let allMoving = false;
 // Everyone in your run moving at once: a soft chime, then quiet until it happens again.
 function checkTogether() {
   const ids = runIds.filter(Boolean);
-  const all = ids.length > 1 && ids.every((id) => (id === myId ? me : others.get(id))?.run?.m === 1);
+  const all = ids.length > 1 && ids.every((id) => (id === myId ? me : others.get(id))?.run?.m);
   if (all && !allMoving) run.feel();
   allMoving = all;
 }
@@ -383,8 +383,8 @@ function setAiming(on: boolean) {
   aiming = on;
   stoneButton.innerHTML = aiming ? ICONS.done : ICONS.stone;
   stoneButton.ariaLabel = aiming ? 'Done' : 'Throw a stone';
-  sitButton.style.display = aiming ? 'none' : '';
-  boatButton.style.display = aiming ? 'none' : '';
+  sitButton.style.display = aiming ? 'none' : 'flex'; // 'flex' keeps the icon centred ('' would drop it)
+  boatButton.style.display = aiming ? 'none' : 'flex';
   arrow.style.display = aiming ? 'block' : 'none';
   palette.style.display = 'none';
   if (aiming) stones.aim(hand(), me.body.position.x, -8); // start straight out in front of you
@@ -403,10 +403,16 @@ for (const [i, colour] of BOAT_COLOURS.entries()) {
     guide?.used();
     palette.style.display = 'none';
     boatButton.disabled = true; // one boat per 10 s, same as the server allows
-    boatButton.style.opacity = '0.5';
+    // While you wait, the button is see-through and fills back up from the bottom: the solid part shows how far along.
+    const mask = 'linear-gradient(to top, #000 50%, #0003 50%) 0 0 / 100% 200%';
+    boatButton.style.setProperty('mask', mask);
+    boatButton.style.setProperty('-webkit-mask', mask);
+    const fill = [{ maskPosition: '0 0', webkitMaskPosition: '0 0' }, { maskPosition: '0 100%', webkitMaskPosition: '0 100%' }];
+    boatButton.animate(fill, { duration: BOAT_EVERY_MS });
     setTimeout(() => {
       boatButton.disabled = false;
-      boatButton.style.opacity = '1';
+      boatButton.style.removeProperty('mask');
+      boatButton.style.removeProperty('-webkit-mask');
     }, BOAT_EVERY_MS);
   };
   palette.appendChild(dot);
@@ -417,7 +423,7 @@ sitButton.onclick = () => {
   setGoal(me, { x: me.body.position.x, z: WALK.minZ, s: 2 });
   send({ t: 'move', ...me.goal });
 };
-tools.append(sitButton, stoneButton, boatButton);
+tools.append(sitButton, boatButton, stoneButton); // the boat keeps the middle spot (Hoon's pick)
 document.body.append(palette, tools, arrow);
 
 let nearWater = false;
@@ -473,7 +479,7 @@ function update(dt: number) {
   gulls.update(dt);
   // The lake: loudest at the water's edge, fading to a murmur 20 m inland.
   hold('wave', true, 0.15 + 0.85 * Math.min(1, Math.max(0, 1 - (me.body.position.z - BOARDWALK.minZ) / 20)));
-  hold('walk', me.run ? me.run.m === 1 : !me.arrived, 1.6); // your own footsteps while you walk or run
+  hold('walk', me.run ? me.run.m > 0 : !me.arrived, 1.6); // your own footsteps while you walk or run
   life.update(dt);
   stones.update(dt);
   run.update(dt);

@@ -1,14 +1,17 @@
 import { GLASS, LIGHT_TEXT } from './style';
 import { ICONS } from './icons';
-import { RUN_MINUTES, type ClientMsg, type Thumb } from './protocol';
+import { RUN_MINUTES, effort, type ClientMsg, type Effort, type Thumb } from './protocol';
 
 // Run Together, the phone side: raised thumbs, the host's choices, the time left, and whether you're moving.
-// The phone never says how far or how fast; it only says "moving" or "resting".
-const MOVING_SPREAD = 1.8; // m/s²: how much the phone must shake (spread of readings over 2 s) to count as moving
+// The phone never says how far; it only says how hard it's shaking, in steps 0 (resting) to 3.
 const OVERDUE_MS = 3000; // if the room hasn't ended the run this long after time is up, nudge it
 const font = `${LIGHT_TEXT}font-size:15px;`;
 const pill = `padding:10px 16px;${GLASS}`;
-const THUMB = '<svg width="26" height="26" viewBox="0 0 24 24" fill="#fff"><path d="M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z"/></svg>';
+// The sign above someone looking for runners: the same running figure as the sunset button, in white.
+const INVITE = ICONS.run.replace('width="26" height="26"', 'width="34" height="34"');
+// You, in your own spot on the host's panel.
+const PERSON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="7" r="4"/><path d="M4 22c0-5 3.6-8 8-8s8 3 8 8z"/></svg>';
+const SUNSET = 'background:radial-gradient(circle at 40% 35%,#ffb36b,#ff7a3d);border:none;box-shadow:0 0 18px #ff8a4a99;';
 
 type Screen = { x: number; y: number } | null; // where someone's head is on screen, or null when off screen
 
@@ -25,6 +28,23 @@ function button(text: string, onclick: () => void) {
   b.style.cssText = pill;
   b.onclick = onclick;
   return b;
+}
+
+// shortcut: always shows at least 3 open spots; the room has no fixed size, so they never "run out".
+function spots(joined: number) {
+  const row = document.createElement('div');
+  row.style.cssText = 'display:flex;gap:10px;flex-basis:100%;justify-content:center;';
+  for (let i = 0; i < joined + 4; i++) {
+    const c = document.createElement('div');
+    const filled = i <= joined;
+    c.style.cssText = 'width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;' +
+      (i === 0 ? 'border:2px solid #ffb36b;background:#ff8a4a66;box-shadow:0 0 12px #ff8a4a88;'
+        : filled ? 'border:2px solid #fff;background:#ffffff40;'
+          : `border:2px dashed #ffffffc0;background:#ffffff1a;${i === joined + 1 ? 'box-shadow:0 0 0 6px #ffffff14;' : ''}`);
+    if (filled) c.innerHTML = PERSON;
+    row.append(c);
+  }
+  return row;
 }
 
 const text = (t: string) => Object.assign(document.createElement('span'), { textContent: t });
@@ -51,7 +71,7 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
   const lobby = panel('bottom:120px;');
   const timer = panel('top:16px;');
   const toast = panel('top:76px;pointer-events:none;'); // below the timer
-  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 1)); // for phones without a motion sensor
+  const fallback = button("I'm resting", () => setMoving(moving ? 0 : 1)); // for phones without a motion sensor: an easy jog
   const clock = text('');
   clock.style.padding = '10px 4px';
   const quit = button('Leave run', () => send({ t: 'quit' }));
@@ -82,7 +102,8 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     minutes.textContent = `${duration} min`;
   };
   length.append(slider, minutes);
-  let moving: 0 | 1 = 0;
+  let moving: Effort = 0;
+  let picked = 0; // when the step was last worked out, so it changes at most twice a second
   let audio: AudioContext | null = null;
   let wake: { release(): Promise<void> } | null = null;
   let sensed = false;
@@ -103,14 +124,15 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     audio ??= new AudioContext();
   }
 
-  function setMoving(m: 0 | 1) {
+  function setMoving(m: Effort) {
     if (m === moving || !endAt) return;
     moving = m;
     fallback.textContent = m ? "I'm moving" : "I'm resting";
     send({ t: 'motion', m });
   }
 
-  // Moving = the phone has been shaking for the last 2 seconds, the way it does in a pocket while jogging.
+  // Moving = the phone has been shaking for the last 2 seconds, the way it does in a pocket while jogging;
+  // the harder it shakes, the faster you go.
   addEventListener('devicemotion', (e) => {
     const g = e.accelerationIncludingGravity;
     if (!endAt || !g || g.x === null) return;
@@ -119,10 +141,11 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     const t = e.timeStamp;
     samples.push({ t, a: Math.hypot(g.x!, g.y!, g.z!) });
     samples = samples.filter((s) => t - s.t < 2000);
-    if (samples.length < 10) return;
+    if (samples.length < 10 || t - picked < 500) return;
+    picked = t;
     const mean = samples.reduce((n, s) => n + s.a, 0) / samples.length;
     const spread = Math.sqrt(samples.reduce((n, s) => n + (s.a - mean) ** 2, 0) / samples.length);
-    setMoving(spread > MOVING_SPREAD ? 1 : 0);
+    setMoving(effort(spread, moving));
   });
 
   // Keep the screen on during a run; a locked phone stops the page.
@@ -163,11 +186,20 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
     if (!mine) return void (lobby.style.display = 'none');
     if (mine.host === myId()) {
       const joined = [...thumbs.values()].filter((t) => t.host === myId()).length - 1;
+      // "Open spots": you plus empty circles that fill as people join, so the gap invites company.
+      // Start lights up once someone joins; running alone stays one tap away as a small link.
+      const start = button('Start', () => joined && send({ t: 'start', d: duration }));
+      start.style.cssText += SUNSET + (joined ? '' : 'opacity:.45;');
+      const alone = button('or run alone', () => send({ t: 'start', d: duration }));
+      alone.style.cssText = `${font}font-size:13px;background:none;border:none;opacity:.8;text-decoration:underline;` +
+        'text-underline-offset:3px;flex-basis:100%;padding:2px;';
       lobby.replaceChildren(
-        text(joined ? `${joined} joined` : 'Waiting for others…'),
+        spots(joined),
+        Object.assign(text('Spots fill as people tap your runner'), { style: 'flex-basis:100%;text-align:center;font-size:13px;' }),
         length,
-        button(joined ? 'Start' : 'Run alone', () => send({ t: 'start', d: duration })),
+        start,
         button('Cancel', () => send({ t: 'lower' })),
+        ...(joined ? [] : [alone]),
       );
     } else {
       lobby.replaceChildren(text('Waiting for the host to start'), button('Leave', () => send({ t: 'lower' })));
@@ -184,8 +216,8 @@ export function runTogether(send: (m: ClientMsg) => void, headOf: (id: string) =
       t.host = host;
     } else {
       const el = document.createElement('button');
-      el.innerHTML = THUMB;
-      el.ariaLabel = 'Raised thumb';
+      el.innerHTML = INVITE;
+      el.ariaLabel = 'Up for a run?';
       el.style.cssText = 'position:fixed;width:40px;height:40px;padding:0;border:none;background:none;' +
         'filter:drop-shadow(0 0 3px #0006);display:none;';
       // Tap someone's thumb to join their run; tap your own to lower it.
