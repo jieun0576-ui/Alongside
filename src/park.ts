@@ -149,12 +149,18 @@ function streetLight() {
 }
 // 3B street maple: tall trunk under an oval crown of leaf clumps.
 function maple() {
-  const p: Part[] = [[new CylinderGeometry(0.1, 0.16, 2.8, 7).translate(0, 1.4, 0), '#7a6350']];
+  // The trunk runs up into the crown, and the lowest clumps sit on top of it, so no gap shows between them.
+  const p: Part[] = [[new CylinderGeometry(0.09, 0.16, 3.4, 7).translate(0, 1.7, 0), '#7a6350']];
+  for (const a of [0, 2.1, 4.2]) {
+    const g = new CylinderGeometry(0.03, 0.05, 0.9, 5).translate(0, 0.45, 0).rotateZ(0.7).rotateY(a).translate(0, 2.6, 0);
+    p.push([g, '#7a6350']); // branches reaching into the crown
+  }
   const greens = ['#6c8f3e', '#86a84e', '#a2b85a', '#759360'];
-  for (let i = 0; i < 14; i++) {
-    const a = rand() * Math.PI * 2, e = (rand() - 0.3) * Math.PI / 2, d = 1.1 * Math.sqrt(rand());
+  for (let i = 0; i < 16; i++) {
+    const a = rand() * Math.PI * 2, low = i < 4; // the first few hug the top of the trunk
+    const d = low ? 0.35 + rand() * 0.25 : 1.1 * Math.sqrt(rand()), y = low ? 2.95 + rand() * 0.2 : 3.4 + (rand() - 0.35) * 1.6;
     const g = new IcosahedronGeometry(0.45 + rand() * 0.3, 0);
-    g.translate(Math.cos(a) * Math.cos(e) * d, 3.7 + Math.sin(e) * d * 1.3, Math.sin(a) * Math.cos(e) * d);
+    g.translate(Math.cos(a) * d, y, Math.sin(a) * d);
     p.push([g, greens[i % greens.length]]);
   }
   return bake(p);
