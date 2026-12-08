@@ -1,7 +1,7 @@
 import {
-  BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DodecahedronGeometry, DoubleSide,
-  ExtrudeGeometry, Float32BufferAttribute, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicMaterial,
-  MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, Shape, SphereGeometry,
+  BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, CircleGeometry, DodecahedronGeometry, DoubleSide,
+  Float32BufferAttribute, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicMaterial,
+  MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, SphereGeometry,
   type Material, type Scene,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -9,7 +9,7 @@ import { BEACH, BOARDWALK, GRASS, TRAIL_PATH, TRAIL_WIDTH } from './protocol';
 
 // Toronto's Harbourfront around Sugar Beach, in a soft, detailed low-poly style: a plank boardwalk with a
 // granite edge and street lights, wave benches, a rubber running track looping through a lawn with flowers,
-// street maples, the pink-and-white sand of Sugar Beach with its umbrellas and Muskoka chairs, a splash-pad plaza,
+// street maples, the pink-and-white sand of Sugar Beach with its umbrellas and Muskoka chairs, a lantern-ring plaza,
 // Queens Quay and its towers behind, and the islands across the water.
 // Only for looks, apart from `seats`: taps land on the ground boxes in world.ts.
 // shortcut: hand-placed shapes; Hoon's OpenStreetMap model can replace this later.
@@ -216,45 +216,34 @@ function tuft() {
   return m;
 }
 
-// The plaza in the inland east corner of the beach: a quarter circle bulging into the sand, plus a strip on two sides.
-function plazaShape(r: number) {
-  const cx = BEACH.maxX, cz = BEACH.maxZ, s = new Shape(); // shape space: y = -z
-  s.moveTo(cx + 4, -(cz + 6));
-  s.lineTo(cx - r - 3, -(cz + 6));
-  s.lineTo(cx - r - 3, -cz);
-  s.absarc(cx, -cz, r, Math.PI, Math.PI / 2, true);
-  s.lineTo(cx + 4, -(cz - r));
-  s.lineTo(cx + 4, -(cz + 6));
-  return s;
-}
-// The plaza is one big splash pad: wet dark stone, flush with the ground, with jets of different heights
-// all over it that people can walk through.
+// The plaza (Hoon's pick M3, "Lantern ring"): lawn flush with the park, a round gravel clearing with pastel
+// floor cushions in the middle, a ring of tall glowing paper lanterns around it, and soft grass hills outside.
+// shortcut: the hills are only scenery; avatars walk through them at ground height.
+const PLAZA_X = 40.5, PLAZA_Z = 35.5;
 function plaza() {
-  const pr = seeded(99), g = new Group();
-  const pad = new Mesh(new ExtrudeGeometry(plazaShape(PLAZA_R), { depth: 0.08, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2),
-    lambert({ color: '#3a3d42', emissive: '#14181c', map: tex('#ffffff', 10, [0.5, 0.5], (c, n) => {
-      c.strokeStyle = 'rgba(0,0,0,.12)';
-      for (let i = 0; i <= n; i += 16) { c.beginPath(); c.moveTo(0, i); c.lineTo(n, i); c.stroke(); c.beginPath(); c.moveTo(i, 0); c.lineTo(i, n); c.stroke(); }
-    }) }));
-  pad.position.y = 0.08; // above the sand's bumps
-  g.add(pad);
-  const jets: Spot[] = [], drops: Spot[] = [], nozzles: Spot[] = [];
-  // Jets stay at least 1.5 m in from the plaza's edge.
-  const inside = (x: number, z: number) => [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5], [1.1, 1.1], [-1.1, 1.1], [1.1, -1.1], [-1.1, -1.1]].every(([dx, dz]) => inPlaza(x + dx, z + dz));
-  for (let gx = BEACH.maxX - PLAZA_R - 2; gx < BEACH.maxX + 4; gx += 2.1) {
-    for (let gz = BEACH.maxZ - PLAZA_R + 1; gz < BEACH.maxZ + 6; gz += 2.1) {
-      const x = gx + (pr() - 0.5) * 0.8, z = gz + (pr() - 0.5) * 0.8;
-      if (!inside(x, z)) continue;
-      const s = 0.5 + pr() * 1.3;
-      jets.push({ x, y: 0.17, z, s });
-      nozzles.push({ x, y: 0.165, z });
-      for (let k = 0; k < 7; k++) drops.push({ x: x + (pr() - 0.5) * 0.4 * s, y: 0.17 + s * (0.8 + pr() * 0.3), z: z + (pr() - 0.5) * 0.4 * s, s: 0.6 + pr() * 0.6 });
-    }
+  const g = new Group();
+  const ring = (n: number, r: number, rx: number, a0: number): Spot[] =>
+    Array.from({ length: n }, (_, i) => { const a = a0 + (i / n) * Math.PI * 2; return { x: PLAZA_X + Math.cos(a) * rx, z: PLAZA_Z + Math.sin(a) * r }; });
+  const gravel = new Mesh(new CircleGeometry(4.2, 48).rotateX(-Math.PI / 2),
+    lambert({ map: tex('#ddd3c4', 16, [1, 1], specks(['#c8bba8', '#efe7dc', '#b9ab97'], 2500)) }));
+  gravel.position.set(PLAZA_X, 0.02, PLAZA_Z); // above the sand's fading band
+  g.add(gravel);
+  const lamps = ring(8, 3.8, 3.8, 0.4).map((q) => ({ ...q, y: 0.02 }));
+  g.add(many(new CylinderGeometry(0.03, 0.04, 2.2, 6).translate(0, 1.1, 0), lambert({ color: '#3f3d3b' }), lamps));
+  g.add(many(new SphereGeometry(0.3, 12, 8).scale(1, 1.3, 1), new MeshBasicMaterial({ color: '#ffe3a8' }), lamps.map((q) => ({ ...q, y: 2.41 }))));
+  const cols = ['#f2a2c4', '#f6dfa4', '#b9d4ee', '#d8c8ec', '#fbfaf6'].map((c) => new Color(c));
+  const cushions = [...ring(6, 1.8, 1.8, 0.2), { x: PLAZA_X, z: PLAZA_Z }].map((q, i) => ({ ...q, y: 0.02, r: i }));
+  g.add(many(new CylinderGeometry(0.45, 0.45, 0.2, 14).translate(0, 0.1, 0), lambert({ color: '#ffffff' }), cushions, (i) => cols[i % cols.length]));
+  // Grass hills around the clearing, only where a whole hill fits inside the plaza.
+  const hills = ring(6, 6.6, 7.2, 0.6).filter((q) => inPlaza(q.x, q.z) && inPlaza(q.x + 2, q.z) && inPlaza(q.x - 2, q.z));
+  const lawn = lambert({ map: tex('#86a466', 12, [1, 1], specks(['#76935a', '#99b47a'], 900)) });
+  g.add(many(new SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2).scale(2.6, 0.9, 2.2), lawn, hills.map((q) => ({ ...q, y: 0 }))));
+  const blades: Spot[] = [], br = seeded(3);
+  for (const m of hills) for (let i = 0; i < 120; i++) {
+    const a = br() * Math.PI * 2, d = Math.sqrt(br()) * 0.9;
+    blades.push({ x: m.x + Math.cos(a) * d * 2.4, z: m.z + Math.sin(a) * d * 2, y: Math.sqrt(1 - d * d) * 0.8, r: br() * 6 });
   }
-  const spray = new MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.7, depthWrite: false });
-  g.add(many(new CylinderGeometry(0.015, 0.05, 1, 6).translate(0, 0.5, 0), spray, jets));
-  g.add(many(new SphereGeometry(0.05, 6, 4), spray, drops));
-  g.add(many(new CylinderGeometry(0.08, 0.08, 0.01, 10), lambert({ color: '#b08d57' }), nozzles));
+  g.add(many(tuft(), lambert({ color: '#7a9460', side: DoubleSide }), blades));
   return g;
 }
 
@@ -336,8 +325,10 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
       }
       if (z > d / 2 - 3) y += Math.sin(z * 18) * 0.012; // raked along the back
       // The last metre slopes down to the lawn, so the sand has no hard step at its edge.
-      const e = Math.min(1, (Math.min(x + w / 2, w / 2 - x, z + d / 2, d / 2 - z)) / 1.2);
-      pos.setY(i, Math.max(y * e - 0.08 * (1 - e), -0.08));
+      // The same slope runs along the plaza's curved edge, and inside the plaza the sand sinks under the lawn.
+      const dp = Math.hypot(x + (BEACH.minX + BEACH.maxX) / 2 - BEACH.maxX, z + (BEACH.minZ + BEACH.maxZ) / 2 - BEACH.maxZ) - PLAZA_R;
+      const e = Math.min(1, (Math.min(x + w / 2, w / 2 - x, z + d / 2, d / 2 - z, dp)) / 1.2);
+      pos.setY(i, dp <= 0 ? -0.4 : Math.max(y * e - 0.08 * (1 - e), -0.08));
     }
     g.computeVertexNormals();
     const sandTex = tex('#f1ddd1', 10, [w / 4, d / 4], specks(['#e2c6b6', '#f8e8de', '#d9b8a6'], 1500));
@@ -356,6 +347,12 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
       }
       for (let j = 0; j <= 6; j++) { const a = a0 + (j / 6) * (Math.PI / 2); ring.push({ x: cx, z: cz, nx: Math.cos(a), nz: Math.sin(a) }); }
     });
+    const ox = (BEACH.minX + BEACH.maxX) / 2, oz = (BEACH.minZ + BEACH.maxZ) / 2;
+    const closed = ring.length;
+    // The plaza's curved edge gets the same band, fading from the sand into the plaza's lawn.
+    for (let a = Math.PI; a <= Math.PI * 1.5 + 0.001; a += Math.PI / 64) {
+      ring.push({ x: BEACH.maxX - ox + Math.cos(a) * PLAZA_R, z: BEACH.maxZ - oz + Math.sin(a) * PLAZA_R, nx: -Math.cos(a), nz: -Math.sin(a) });
+    }
     const fp: number[] = [], fc: number[] = [], fuv: number[] = [], fi: number[] = [];
     ring.forEach((r, i) => {
       const out = 1.6 + Math.sin(i * 0.37) * 0.5 + Math.sin(i * 1.3) * 0.25; // ragged outer edge
@@ -364,7 +361,8 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
         fc.push(1, 1, 1, alpha);
         fuv.push((r.x + r.nx * o) / 4, (r.z + r.nz * o) / 4);
       }
-      const j = (i + 1) % ring.length;
+      const j = i < closed ? (i + 1) % closed : i + 1;
+      if (j >= ring.length || (i < closed && [i, j].some((n) => inPlaza(ring[n].x + ox, ring[n].z + oz)))) return; // no band inside the plaza
       for (let k = 0; k < 2; k++) fi.push(i * 3 + k, j * 3 + k, i * 3 + k + 1, i * 3 + k + 1, j * 3 + k, j * 3 + k + 1);
     });
     const fg = new BufferGeometry();
@@ -430,7 +428,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     const tufts: Spot[] = [], flowers: Spot[] = [];
     while (tufts.length < 5000) {
       const x = rand() * 118 - 59, z = GRASS.minZ + 0.3 + rand() * 47.5;
-      if (onBeach(x, z, rand() * 2) || inPlaza(x, z) || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
+      if (onBeach(x, z, rand() * 2) || Math.hypot(x - PLAZA_X, z - PLAZA_Z) < 4.6 || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
       tufts.push({ x, z, s: 0.8 + rand() * 0.8, r: rand() * 6 });
       if (tufts.length % 5 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
     }
