@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boatHit, boatSpot, cooled, effort, pace, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
+import {
+  BOARDWALK, PLAZA, TRAIL_LEN, boatHit, canPlant, insideLoop, onSand, wipe, boatSpot, cooled, effort, inWalk, pace, parseClient, spend, trailSpot, type Budget,
+} from '../src/protocol.ts';
 
 test('accepts a normal move and rounds it', () => {
   assert.deepEqual(parseClient('{"t":"move","x":1.23456,"z":-2,"s":1}'), { t: 'move', x: 1.23, z: -2, s: 1 });
   assert.deepEqual(parseClient('{"t":"move","x":0,"z":3.5,"s":0}'), { t: 'move', x: 0, z: 3.5, s: 0 }); // running trail
   assert.deepEqual(parseClient('{"t":"move","x":0,"z":20,"s":0}'), { t: 'move', x: 0, z: 20, s: 0 }); // grass
-  assert.deepEqual(parseClient('{"t":"move","x":0,"z":-2.5,"s":2}'), { t: 'move', x: 0, z: -2.5, s: 2 }); // on the edge
 });
 
 test('accepts a boat colour and a stone in the lake', () => {
@@ -20,10 +21,10 @@ test('rejects anything a phone should not send', () => {
     '{"t":"chat","x":0,"z":0,"s":0}', // no chat exists
     '{"t":"move","x":0,"z":-10,"s":0}', // walking in the lake
     '{"t":"move","x":1e9,"z":0,"s":0}', // far away
-    '{"t":"move","x":0,"z":40,"s":0}', // past the grass
+    '{"t":"move","x":0,"z":52,"s":0}', // past the park, on Queens Quay
     '{"t":"move","x":"0","z":0,"s":0}', // wrong type
     '{"t":"move","x":0,"z":0,"s":3}', // not sit / stand
-    '{"t":"move","x":0,"z":0,"s":2}', // sitting on the water's edge, away from the water
+    '{"t":"move","x":0,"z":-2.5,"s":2}', // sitting on the water's edge is gone
     '{"t":"move","x":0,"z":0}', // missing field
     '{"t":"boat","c":6}', // colour not on the list
     '{"t":"boat","c":1.5}',
@@ -34,7 +35,7 @@ test('rejects anything a phone should not send', () => {
     '{"t":"look","k":-1}',
     '{"t":"look","k":0.5}',
     'null',
-    `{"t":"move","x":0,"z":0,"s":0,"pad":"${'a'.repeat(100)}"}`, // too long
+    `{"t":"move","x":0,"z":0,"s":0,"pad":"${'a'.repeat(400)}"}`, // too long
   ];
   for (const raw of bad) assert.equal(parseClient(raw), null, raw);
   assert.equal(parseClient(new ArrayBuffer(8)), null);
@@ -95,12 +96,17 @@ test('shaking harder means a faster step, without flipping at the edges', () => 
   assert.deepEqual([0, 1, 2, 3].map((m) => pace(m as 0 | 1 | 2 | 3)), [0, 2.5, 3.75, 5]); // step 1 = the old pace
 });
 
-test('the trail goes back and forth inside the walkable strip', () => {
-  assert.deepEqual(trailSpot(0, 0).x, -28);
-  assert.equal(trailSpot(56, 0).x, 28);
-  assert.equal(trailSpot(60, 0).x, 24);
-  assert.equal(trailSpot(112, 0).x, -28);
-  for (let l = 0; l < 2; l++) assert.ok(trailSpot(0, l).z > 2 && trailSpot(0, l).z < 5);
+test('the trail is a closed loop inside the walkable area', () => {
+  assert.ok(TRAIL_LEN > 250 && TRAIL_LEN < 330);
+  const a = trailSpot(0, 0), b = trailSpot(TRAIL_LEN, 0);
+  assert.ok(Math.hypot(a.x - b.x, a.z - b.z) < 0.01); // one lap brings you back
+  for (let d = 0; d < TRAIL_LEN; d += 1) for (let l = 0; l < 2; l++) {
+    const p = trailSpot(d, l);
+    assert.ok(inWalk(p.x, p.z), `${d} ${l}`);
+    assert.ok(p.z > BOARDWALK.maxZ + 0.5); // never on the boardwalk
+  }
+  const l0 = trailSpot(10, 0), l1 = trailSpot(10, 1);
+  assert.ok(Math.abs(Math.hypot(l0.x - l1.x, l0.z - l1.z) - 1.4) < 0.05); // lanes side by side
 });
 
 test('accepts a character choice', () => {
@@ -117,4 +123,41 @@ test('a stone hits the nearest boat where it will be on landing, and misses past
   const young = boatSpot(0, 40);
   assert.equal(boatHit(boats, young.x, young.z, 60_000), boats[1]);
   assert.equal(boatHit([{ x: 0, born: 0, f: 1 as const }], at.x, at.z, 60_000), undefined); // already a flower
+});
+
+test('trees grow only on the lawn inside the loop', () => {
+  assert.ok(insideLoop(0, 20) && canPlant(0, 20)); // the middle of the park
+  assert.ok(!insideLoop(0, -1) && !canPlant(0, -1)); // the boardwalk
+  assert.ok(!canPlant(20, 20)); // the beach
+  assert.ok(!canPlant(PLAZA.x, PLAZA.z)); // the plaza
+  const t = trailSpot(100, 0);
+  assert.ok(!canPlant(t.x, t.z)); // the track
+  assert.deepEqual(parseClient('{"t":"plant","x":0.123,"z":20}'), { t: 'plant', x: 0.12, z: 20 });
+  assert.equal(parseClient('{"t":"plant","x":20,"z":20}'), null);
+});
+
+test('doodles: only short lines on the sand', () => {
+  assert.ok(onSand(20, 20) && !onSand(0, 20) && !onSand(PLAZA.x, PLAZA.z));
+  assert.deepEqual(parseClient('{"t":"draw","p":[20,20,20.5,20.123]}'), { t: 'draw', p: [20, 20, 20.5, 20.12] });
+  const bad = [
+    '{"t":"draw","p":[20,20]}', // one point is no line
+    '{"t":"draw","p":[20,20,20.5]}', // odd
+    '{"t":"draw","p":[20,20,0,20]}', // off the sand
+    '{"t":"draw","p":[20,20,23,20]}', // a jump
+    '{"t":"draw","p":[20,20,"a",20]}',
+    `{"t":"draw","p":[${Array(34).fill(20).join(',')}]}`, // too many points
+  ];
+  for (const raw of bad) assert.equal(parseClient(raw), null, raw);
+});
+
+test('walking wipes the lines along the way, and only those', () => {
+  const pieces = [10, 10, 10.2, 10, 20, 20, 20.2, 20];
+  assert.deepEqual(wipe(pieces, [9, 10, 12, 10]), [20, 20, 20.2, 20]);
+  assert.deepEqual(wipe(pieces, [0, 0, 1, 1]), pieces);
+  assert.deepEqual(wipe(pieces, [5, 5, 15, 5, 20.1, 19.8]), [10, 10, 10.2, 10]); // a bent walk, ending by the second line
+  assert.deepEqual(wipe(pieces, [20.1, 20]), [10, 10, 10.2, 10]); // one footstep
+  assert.deepEqual(parseClient('{"t":"wipe","p":[20,20,20.5,20]}'), { t: 'wipe', p: [20, 20, 20.5, 20] });
+  assert.deepEqual(parseClient('{"t":"wipe","p":[4.5,20]}'), { t: 'wipe', p: [4.5, 20] }); // stepping off the sand
+  assert.equal(parseClient('{"t":"wipe","p":[0,20]}'), null); // nowhere near the beach
+  assert.equal(parseClient('{"t":"wipe","p":[20,20,25,20]}'), null); // a jump
 });

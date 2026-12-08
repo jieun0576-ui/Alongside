@@ -10,9 +10,9 @@ type Point = { x: number; y: number };
 const icon = (k: keyof typeof ICONS) =>
   `<span style="display:inline-block;vertical-align:-6px;border:1.5px solid #ffffffb8;border-radius:999px;padding:2px;margin:0 2px">${ICONS[k].replace(/26/g, '16')}</span>`;
 const STEPS = [
-  ['👆', 'Walk', 'Tap the ground to walk there. Tap a bench to sit.'],
-  ['🪨', 'By the water', 'Walk to the water’s edge, where the arrow points. There you can sit on the edge, throw a stone or release a boat.'],
-  ['⛵', 'By the water', `${icon('sit')} sits on the edge. ${icon('boat')} lets a paper boat go. ${icon('stone')} throws a stone: tap the lake to aim, then swipe up from your head.`],
+  ['👆', 'Walk', 'Tap the ground to walk there. Tap a bench, a beach chair or a log by the campfire to sit.'],
+  ['🪨', 'By the water', 'Walk to the water’s edge, where the arrow points. There you can throw a stone or release a boat.'],
+  ['⛵', 'By the water', `${icon('boat')} lets a paper boat go. ${icon('stone')} throws a stone: tap the lake to aim, then swipe up from your head.`],
   ['🏃', 'Run together', `Tap the orange ${icon('run')} button and others can join you. Keep your phone with you as you move.`],
 ];
 // An arrow pointing down.

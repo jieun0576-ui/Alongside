@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_PEOPLE, MAX_RUNNERS,
-  STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH,
+  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_DOODLE, MAX_PEOPLE, MAX_RUNNERS, MAX_TREES, PLANT_EVERY_MS,
+  STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH, wipe,
   boatHit, cooled, isId, type Effort, pace, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
 } from '../src/protocol';
 
@@ -10,6 +10,7 @@ type Seat = {
   p: Person;
   lastBoat?: number;
   lastStone?: number;
+  lastPlant?: number;
   thumb?: { host: string; at: number }; // Run Together: thumb raised (host === own id) or joined to a host
   run?: Run;
 };
@@ -19,6 +20,9 @@ type Run = { id: string; ends: number; n: number; l: number; d: number; m: Effor
 // A runner whose connection dropped: kept (in storage, so it survives the room sleeping) until `until`.
 type Away = { p: Person; run: Run; until: number };
 type StoredBoat = { x: number; c: number; born: number; f?: 1 }; // born: ms since 1970, also the boat's id; f: a flower
+type StoredTree = { x: number; z: number; born: number }; // born: ms since 1970, also the tree's id
+const PLANT_REACH = 3; // metres: you plant next to where you stand
+const DRAW_REACH = 8; // metres: you draw on the sand around you
 
 interface Env {
   ROOM: DurableObjectNamespace<Room>;
@@ -58,6 +62,26 @@ function turnAway() {
 export class Room extends DurableObject<Env> {
   private budget = new Map<WebSocket, Budget>();
   private boats: StoredBoat[] | null = null; // kept in storage so they survive the room sleeping
+  private trees: StoredTree[] | null = null; // the same
+  private doodle: number[] | null = null; // the same: line pieces on the sand, x0, z0, x1, z1 each
+
+  private async allTrees() {
+    return (this.trees ??= (await this.ctx.storage.get<StoredTree[]>('trees')) ?? []);
+  }
+
+  private async allDoodle() {
+    return (this.doodle ??= (await this.ctx.storage.get<number[]>('doodle')) ?? []);
+  }
+
+  // Lines change many times a second while people draw and walk: write them to storage at most every 3 s.
+  // shortcut: if the room is shut down inside those 3 s, the last few lines are lost.
+  private doodleTimer: ReturnType<typeof setTimeout> | undefined;
+  private saveDoodleSoon() {
+    this.doodleTimer ??= setTimeout(() => {
+      this.doodleTimer = undefined;
+      if (this.doodle) this.ctx.storage.put('doodle', this.doodle);
+    }, 3000);
+  }
 
   // Boats younger than 30 minutes, loaded once per wake-up.
   private async liveBoats() {
@@ -86,10 +110,12 @@ export class Room extends DurableObject<Env> {
     ];
     const thumbs: Thumb[] = seats.filter((s) => s.thumb).map((s) => ({ id: s.p.id, host: s.thumb!.host }));
     const boats = (await this.liveBoats()).map((b) => ({ x: b.x, c: b.c, age: (now - b.born) / 1000, n: b.born, ...(b.f ? { f: b.f } : {}) }));
+    const trees = (await this.allTrees()).map((t) => ({ x: t.x, z: t.z, age: (now - t.born) / 1000, n: t.born }));
+    const doodle = await this.allDoodle();
     this.ctx.acceptWebSocket(server);
     const seat: Seat = { p: me, ...(back ? { run: back.run } : {}) };
     server.serializeAttachment(seat);
-    server.send(JSON.stringify({ t: 'welcome', id: me.id, others, boats, runners, thumbs } satisfies ServerMsg));
+    server.send(JSON.stringify({ t: 'welcome', id: me.id, others, boats, runners, thumbs, trees, doodle } satisfies ServerMsg));
     this.broadcast(server, { t: 'join', ...me });
     if (back) {
       this.broadcast(null, { t: 'runner', r: runner(me, back.run, now) });
@@ -118,6 +144,35 @@ export class Room extends DurableObject<Env> {
       seat.p = { ...seat.p, x: m.x, z: m.z, s: m.s };
       ws.serializeAttachment(seat);
       this.broadcast(ws, { t: 'move', ...seat.p });
+    } else if (m.t === 'wipe') {
+      // Each phone reports where its own avatar really walked on the beach (around umbrellas and chairs too),
+      // so the server wipes the same lines the phones do. Other phones wipe by watching that avatar walk.
+      const doodle = await this.allDoodle();
+      const left = wipe(doodle, m.p);
+      if (left.length < doodle.length) {
+        this.doodle = left;
+        this.saveDoodleSoon();
+      }
+    } else if (m.t === 'plant') {
+      // Tree planting: next to where you stand, one every few seconds. The 41st tree takes the oldest one's place.
+      if (seat.run || !cooled(seat.lastPlant, now, PLANT_EVERY_MS)) return;
+      if (Math.hypot(m.x - seat.p.x, m.z - seat.p.z) > PLANT_REACH) return;
+      seat.lastPlant = now;
+      ws.serializeAttachment(seat);
+      const trees = await this.allTrees();
+      const born = Math.max(now, (trees.at(-1)?.born ?? 0) + 1); // also the id, so never shared
+      trees.push({ x: m.x, z: m.z, born });
+      if (trees.length > MAX_TREES) trees.splice(0, trees.length - MAX_TREES);
+      await this.ctx.storage.put('trees', trees);
+      this.broadcast(null, { t: 'tree', tr: { x: m.x, z: m.z, age: 0, n: born } });
+    } else if (m.t === 'draw') {
+      // Sand doodles: only around where you are, not while running. Others see the line; the drawer already has it.
+      if (seat.run || Math.hypot(m.p[0] - seat.p.x, m.p[1] - seat.p.z) > DRAW_REACH) return;
+      const doodle = await this.allDoodle();
+      for (let i = 2; i < m.p.length; i += 2) doodle.push(m.p[i - 2], m.p[i - 1], m.p[i], m.p[i + 1]);
+      if (doodle.length > MAX_DOODLE * 4) doodle.splice(0, doodle.length - MAX_DOODLE * 4);
+      this.saveDoodleSoon();
+      this.broadcast(ws, { t: 'draw', p: m.p });
     } else if (m.t === 'boat') {
       if (seat.run) return; // no boats or stones while running
       // Floating Thoughts: the server sets where the boat starts (in front of you), not the phone.

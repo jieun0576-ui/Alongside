@@ -2,7 +2,7 @@ import {
   BackSide, BoxGeometry, CircleGeometry, Color, DirectionalLight, Float32BufferAttribute, Fog, Group, HemisphereLight,
   Mesh, MeshBasicMaterial, MeshLambertMaterial, PlaneGeometry, Scene, SphereGeometry,
 } from 'three';
-import { BOARDWALK, GRASS, TRAIL, WALK } from './protocol';
+import { BOARDWALK, GRASS, WALK } from './protocol';
 import { buildPark } from './park';
 
 export function clampToWalk(x: number, z: number) {
@@ -13,12 +13,6 @@ export function clampToWalk(x: number, z: number) {
 }
 
 const mat = (color: string) => new MeshLambertMaterial({ color });
-
-function box(w: number, h: number, d: number, color: string, x: number, y: number, z: number) {
-  const m = new Mesh(new BoxGeometry(w, h, d), mat(color));
-  m.position.set(x, y, z);
-  return m;
-}
 
 // A big dome around everything, coloured by height, with the sun and its glow.
 function sunsetSky() {
@@ -62,26 +56,17 @@ export function buildWorld() {
   lake.position.y = -0.3;
   scene.add(lake);
 
-  // Boardwalk, running trail and grass, side by side, all with their top at y = 0.
-  const strip = (r: { minZ: number; maxZ: number }, thick: number, color: string) =>
-    box(60, thick, r.maxZ - r.minZ, color, 0, -thick / 2, (r.minZ + r.maxZ) / 2);
-  const ground = [strip(BOARDWALK, 0.3, '#c9a27e'), strip(TRAIL, 0.3, '#b07f68'), strip(GRASS, 0.6, '#9fb38a')];
+  // The boardwalk and the park, side by side, with their tops at y = 0. Taps land on these two.
+  const box = (w: number, h: number, d: number, z: number) => {
+    const m = new Mesh(new BoxGeometry(w, h, d), mat('#9fb38a'));
+    m.position.set(0, -h / 2, z);
+    return m;
+  };
+  const ground = [box(120, 0.3, BOARDWALK.maxZ - BOARDWALK.minZ, (BOARDWALK.minZ + BOARDWALK.maxZ) / 2), box(120, 0.6, GRASS.maxZ - GRASS.minZ, (GRASS.minZ + GRASS.maxZ) / 2)];
   scene.add(...ground);
 
-  // Benches face the lake. Each is one group so a tap anywhere on it counts.
-  const benches: Group[] = [];
-  for (const x of [-18, -6, 6, 18]) {
-    const bench = new Group();
-    bench.add(box(1.8, 0.1, 0.5, '#7a5a40', 0, 0.45, 0)); // seat
-    bench.add(box(1.8, 0.5, 0.1, '#7a5a40', 0, 0.75, 0.25)); // back
-    bench.add(box(0.1, 0.45, 0.4, '#4d3a2a', -0.8, 0.22, 0));
-    bench.add(box(0.1, 0.45, 0.4, '#4d3a2a', 0.8, 0.22, 0));
-    bench.position.set(x, 0, -1.8);
-    scene.add(bench);
-    benches.push(bench);
-  }
-
-  const park = buildPark(scene, ground[0]);
+  const park = buildPark(scene, ground[0], ground[1]);
+  const benches = [park.seats]; // wave benches and Muskoka chairs
 
   return { scene, ground, benches, lake, park };
 }
