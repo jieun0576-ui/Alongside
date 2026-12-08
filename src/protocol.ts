@@ -10,6 +10,8 @@ export const BEACH = { minX: 5, maxX: 45, minZ: 8, maxZ: 38 }; // Sugar Beach, 4
 // The plaza in the beach's inland east corner: a quarter circle bulging into the sand, plus a strip on two sides.
 // Its campfire is at PLAZA.
 export const PLAZA = { x: 40.5, z: 35.5, r: 10 };
+// Campfires (stone ring, log seats, grass hills around): the plaza's, and one in the west of the park.
+export const FIRES = [{ x: PLAZA.x, z: PLAZA.z }, { x: -48, z: 12.5 }];
 export const inPlaza = (x: number, z: number) =>
   (x > BEACH.maxX - PLAZA.r - 3 && x < BEACH.maxX + 4 && z > BEACH.maxZ && z < BEACH.maxZ + 6) ||
   (x > BEACH.maxX && x < BEACH.maxX + 4 && z > BEACH.maxZ - PLAZA.r && z < BEACH.maxZ + 6) ||
@@ -83,6 +85,7 @@ export type ClientMsg =
   | { t: 'quit' } // leave my run early
   | { t: 'look'; k: number } // I'm this character
   | { t: 'plant'; x: number; z: number } // plant a sapling here
+  | { t: 'wipe'; p: number[] } // where I walked on the beach, x0, z0, x1, z1, ...: it wipes the lines there
   | { t: 'draw'; p: number[] }; // a line on the sand through x0, z0, x1, z1, ...
 
 export type ServerMsg =
@@ -114,6 +117,8 @@ export function inLake(x: number, z: number) {
   return x >= LAKE.minX && x <= LAKE.maxX && z >= LAKE.minZ && z <= LAKE.maxZ;
 }
 
+// On the beach or just beside it: where footsteps can wipe lines.
+export const nearBeach = (x: number, z: number) => x > BEACH.minX - 1 && x < BEACH.maxX + 1 && z > BEACH.minZ - 1 && z < BEACH.maxZ + 1;
 // Doodles only on the sand, kept a little in from its edges and off the plaza.
 export function onSand(x: number, z: number) {
   return x > BEACH.minX + 0.5 && x < BEACH.maxX - 0.5 && z > BEACH.minZ + 0.5 && z < BEACH.maxZ - 0.5 && !inPlaza(x, z);
@@ -177,19 +182,25 @@ export function insideLoop(x: number, z: number) {
 }
 // Where a tree can grow: the lawn inside the loop, clear of the track, the beach and the plaza.
 export function canPlant(x: number, z: number) {
-  if (!insideLoop(x, z) || inPlaza(x, z)) return false;
+  if (!insideLoop(x, z) || inPlaza(x, z) || FIRES.some((f) => Math.hypot(f.x - x, f.z - z) < 8)) return false;
   if (x > BEACH.minX - 1.5 && x < BEACH.maxX + 1.5 && z > BEACH.minZ - 1.5 && z < BEACH.maxZ + 1.5) return false;
   return TRAIL_PATH.every((p) => Math.hypot(p.x - x, p.z - z) > TRAIL_WIDTH / 2 + 1);
 }
 
-// Line pieces (x0, z0, x1, z1, ...) with none within WIPE_M of the walk from (ax, az) to (bx, bz).
-export function wipe(pieces: number[], ax: number, az: number, bx: number, bz: number) {
+// Line pieces (x0, z0, x1, z1, ...) with none within WIPE_M of a walk through x0, z0, x1, z1, ... (one point is a footstep).
+export function wipe(pieces: number[], walk: number[]) {
+  const near = (mx: number, mz: number) => {
+    for (let j = 0; j < walk.length; j += 2) {
+      const ax = walk[j], az = walk[j + 1], bx = walk[j + 2] ?? ax, bz = walk[j + 3] ?? az;
+      const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (mz - az) * dz) / len2));
+      if (Math.hypot(ax + dx * t - mx, az + dz * t - mz) < WIPE_M) return true;
+    }
+    return false;
+  };
   const out: number[] = [];
-  const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1;
   for (let i = 0; i < pieces.length; i += 4) {
-    const mx = (pieces[i] + pieces[i + 2]) / 2, mz = (pieces[i + 1] + pieces[i + 3]) / 2;
-    const t = Math.max(0, Math.min(1, ((mx - ax) * dx + (mz - az) * dz) / len2));
-    if (Math.hypot(ax + dx * t - mx, az + dz * t - mz) >= WIPE_M) out.push(pieces[i], pieces[i + 1], pieces[i + 2], pieces[i + 3]);
+    if (!near((pieces[i] + pieces[i + 2]) / 2, (pieces[i + 1] + pieces[i + 3]) / 2)) out.push(pieces[i], pieces[i + 1], pieces[i + 2], pieces[i + 3]);
   }
   return out;
 }
@@ -234,12 +245,12 @@ export function parseClient(raw: unknown): ClientMsg | null {
   if (t === 'motion' && (e === 0 || e === 1 || e === 2 || e === 3)) return { t, m: e };
   if (t === 'quit') return { t };
   if (t === 'plant' && num(x) && num(z) && canPlant(x, z)) return { t, x: cm(x), z: cm(z) };
-  // A line: 2 to 16 points, all on the sand, each within 1.5 m of the one before.
+  // A line on the sand: 2 to 16 points, each within 1.5 m of the one before. A walk: 1 to 16 points, on or beside the beach.
   const p = (m as Record<string, unknown>).p;
-  if (t === 'draw' && Array.isArray(p) && p.length >= 4 && p.length <= 32 && p.length % 2 === 0 && p.every(num)) {
+  if ((t === 'draw' || t === 'wipe') && Array.isArray(p) && p.length >= (t === 'draw' ? 4 : 2) && p.length <= 32 && p.length % 2 === 0 && p.every(num)) {
     const q = (p as number[]).map(cm);
     for (let i = 0; i < q.length; i += 2) {
-      if (!onSand(q[i], q[i + 1])) return null;
+      if (!(t === 'draw' ? onSand : nearBeach)(q[i], q[i + 1])) return null;
       if (i && Math.hypot(q[i] - q[i - 2], q[i + 1] - q[i - 1]) > 1.5) return null;
     }
     return { t, p: q };

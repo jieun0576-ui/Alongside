@@ -19,8 +19,8 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, PLANT_EVERY_MS, PLAZA, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH,
-  canPlant, inLake, onSand, trailSpot, type Pose, type Runner,
+  BOARDWALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, FIRES, PLANT_EVERY_MS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH,
+  canPlant, inLake, nearBeach, onSand, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -53,7 +53,8 @@ function sit(w: Walker, s: 0 | 1) {
   if (!s) return;
   // On a log by the campfire you face the fire; everywhere else, the lake.
   const p = w.body.position;
-  w.body.rotation.y = Math.hypot(p.x - PLAZA.x, p.z - PLAZA.z) < 4 ? Math.atan2(PLAZA.x - p.x, PLAZA.z - p.z) : Math.PI;
+  const f = FIRES.find((f) => Math.hypot(p.x - f.x, p.z - f.z) < 4);
+  w.body.rotation.y = f ? Math.atan2(f.x - p.x, f.z - p.z) : Math.PI;
 }
 
 function addWalker(at: Pose, k: number): Walker {
@@ -92,6 +93,19 @@ function setGoal(w: Walker, goal: Pose) {
   w.best = Infinity;
 }
 
+// Where you've walked on the beach, sent a few times a second so the server wipes the same lines your phone did.
+let walk: number[] = [];
+let walkSent = 0;
+function walked(x: number, z: number) {
+  const n = walk.length;
+  if (!n || me.arrived || Math.hypot(x - walk[n - 2], z - walk[n - 1]) >= 0.3) walk.push(Math.round(x * 100) / 100, Math.round(z * 100) / 100);
+  if (walk.length > n && (walk.length >= 32 || performance.now() - walkSent > 500 || me.arrived)) {
+    send({ t: 'wipe', p: walk });
+    walk = walk.slice(-2);
+    walkSent = performance.now();
+  }
+}
+
 // Nobody walks through poles, benches, chairs, logs or the fire. A step into one slides along its edge instead,
 // turning toward the side the goal is on, so walking straight at it goes around it.
 const BODY_R = 0.25;
@@ -120,6 +134,7 @@ function step(w: Walker, dt: number) {
   if (w.run) runStep(w, w.run, dt);
   else if (!w.arrived) {
     const p = w.body.position;
+    const ox = p.x, oz = p.z;
     const dx = w.goal.x - p.x;
     const dz = w.goal.z - p.z;
     const dist = Math.hypot(dx, dz);
@@ -131,7 +146,6 @@ function step(w: Walker, dt: number) {
       w.arrived = true;
       if (w.goal.s) sit(w, w.goal.s);
     } else {
-      const ox = p.x, oz = p.z;
       p.x += (dx / dist) * stride;
       p.z += (dz / dist) * stride;
       slide(w, ox, oz);
@@ -142,7 +156,8 @@ function step(w: Walker, dt: number) {
         w.arrived = true;
       }
     }
-    doodle.wipeAt(p.x, p.z); // footsteps smooth the sand
+    doodle.wipeAt(ox, oz, p.x, p.z); // footsteps smooth the sand
+    if (w === me && nearBeach(p.x, p.z)) walked(p.x, p.z);
   }
   if (!w.look) return;
   play(w.look, (w.hopUntil ?? 0) > performance.now() ? 'jump' : w.seated ? 'sit' : w.run ? (w.run.m ? 'sprint' : 'idle') : w.arrived ? 'idle' : 'walk');
@@ -234,7 +249,7 @@ const send = connect(
       myId = m.id;
       m.runners.forEach(setRunner);
       run.onWelcome(m.thumbs);
-      m.trees.forEach((t) => park.plant(t.x, t.z, t.age, t.n));
+      park.setTrees(m.trees);
       doodle.load(m.doodle);
       if (!boatsLoaded) m.boats.forEach(life.addBoat); // boats already afloat when you arrive
       else for (const b of m.boats) if (b.f) life.bloom(b.n, -10); // bloomed while you were away: already open

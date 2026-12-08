@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import {
-  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, BEACH, MAX_BOATS, MAX_DOODLE, MAX_PEOPLE, MAX_RUNNERS, MAX_TREES, PLANT_EVERY_MS,
+  AWAY_MS, BOAT_EVERY_MS, BOAT_LIFE_S, MAX_BOATS, MAX_DOODLE, MAX_PEOPLE, MAX_RUNNERS, MAX_TREES, PLANT_EVERY_MS,
   STONE_EVERY_MS, STONE_FLIGHT_MS, STONE_REACH, wipe,
   boatHit, cooled, isId, type Effort, pace, parseClient, spend, trailSpot, type Budget, type Person, type Runner, type ServerMsg, type Thumb,
 } from '../src/protocol';
@@ -73,6 +73,16 @@ export class Room extends DurableObject<Env> {
     return (this.doodle ??= (await this.ctx.storage.get<number[]>('doodle')) ?? []);
   }
 
+  // Lines change many times a second while people draw and walk: write them to storage at most every 3 s.
+  // shortcut: if the room is shut down inside those 3 s, the last few lines are lost.
+  private doodleTimer: ReturnType<typeof setTimeout> | undefined;
+  private saveDoodleSoon() {
+    this.doodleTimer ??= setTimeout(() => {
+      this.doodleTimer = undefined;
+      if (this.doodle) this.ctx.storage.put('doodle', this.doodle);
+    }, 3000);
+  }
+
   // Boats younger than 30 minutes, loaded once per wake-up.
   private async liveBoats() {
     this.boats ??= (await this.ctx.storage.get<StoredBoat[]>('boats')) ?? [];
@@ -131,19 +141,17 @@ export class Room extends DurableObject<Env> {
       this.broadcast(ws, { t: 'look', id: seat.p.id, k: m.k });
     } else if (m.t === 'move') {
       if (seat.run) return; // while running, the run decides where you are
-      const from = seat.p;
       seat.p = { ...seat.p, x: m.x, z: m.z, s: m.s };
       ws.serializeAttachment(seat);
       this.broadcast(ws, { t: 'move', ...seat.p });
-      // Walking across the beach wipes the lines along the way (each phone wipes its own drawing the same way).
-      const nearBeach = (x: number, z: number) => x > BEACH.minX - 1 && x < BEACH.maxX + 1 && z > BEACH.minZ - 1 && z < BEACH.maxZ + 1;
-      if (nearBeach(from.x, from.z) || nearBeach(m.x, m.z)) {
-        const doodle = await this.allDoodle();
-        const left = wipe(doodle, from.x, from.z, m.x, m.z);
-        if (left.length < doodle.length) {
-          this.doodle = left;
-          await this.ctx.storage.put('doodle', left);
-        }
+    } else if (m.t === 'wipe') {
+      // Each phone reports where its own avatar really walked on the beach (around umbrellas and chairs too),
+      // so the server wipes the same lines the phones do. Other phones wipe by watching that avatar walk.
+      const doodle = await this.allDoodle();
+      const left = wipe(doodle, m.p);
+      if (left.length < doodle.length) {
+        this.doodle = left;
+        this.saveDoodleSoon();
       }
     } else if (m.t === 'plant') {
       // Tree planting: next to where you stand, one every few seconds. The 41st tree takes the oldest one's place.
@@ -163,7 +171,7 @@ export class Room extends DurableObject<Env> {
       const doodle = await this.allDoodle();
       for (let i = 2; i < m.p.length; i += 2) doodle.push(m.p[i - 2], m.p[i - 1], m.p[i], m.p[i + 1]);
       if (doodle.length > MAX_DOODLE * 4) doodle.splice(0, doodle.length - MAX_DOODLE * 4);
-      await this.ctx.storage.put('doodle', doodle);
+      this.saveDoodleSoon();
       this.broadcast(ws, { t: 'draw', p: m.p });
     } else if (m.t === 'boat') {
       if (seat.run) return; // no boats or stones while running

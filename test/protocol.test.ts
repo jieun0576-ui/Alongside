@@ -152,6 +152,12 @@ test('doodles: only short lines on the sand', () => {
 
 test('walking wipes the lines along the way, and only those', () => {
   const pieces = [10, 10, 10.2, 10, 20, 20, 20.2, 20];
-  assert.deepEqual(wipe(pieces, 9, 10, 12, 10), [20, 20, 20.2, 20]);
-  assert.deepEqual(wipe(pieces, 0, 0, 1, 1), pieces);
+  assert.deepEqual(wipe(pieces, [9, 10, 12, 10]), [20, 20, 20.2, 20]);
+  assert.deepEqual(wipe(pieces, [0, 0, 1, 1]), pieces);
+  assert.deepEqual(wipe(pieces, [5, 5, 15, 5, 20.1, 19.8]), [10, 10, 10.2, 10]); // a bent walk, ending by the second line
+  assert.deepEqual(wipe(pieces, [20.1, 20]), [10, 10, 10.2, 10]); // one footstep
+  assert.deepEqual(parseClient('{"t":"wipe","p":[20,20,20.5,20]}'), { t: 'wipe', p: [20, 20, 20.5, 20] });
+  assert.deepEqual(parseClient('{"t":"wipe","p":[4.5,20]}'), { t: 'wipe', p: [4.5, 20] }); // stepping off the sand
+  assert.equal(parseClient('{"t":"wipe","p":[0,20]}'), null); // nowhere near the beach
+  assert.equal(parseClient('{"t":"wipe","p":[20,20,25,20]}'), null); // a jump
 });

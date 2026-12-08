@@ -5,7 +5,7 @@ import {
   type Material, type Scene,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BEACH, BOARDWALK, GRASS, MAX_TREES, PLAZA, TRAIL_PATH, TRAIL_WIDTH, TREE_GROW_S, inPlaza, insideLoop } from './protocol';
+import { BEACH, BOARDWALK, FIRES, GRASS, MAX_TREES, PLAZA, TRAIL_PATH, TRAIL_WIDTH, TREE_GROW_S, inPlaza, insideLoop } from './protocol';
 
 // Toronto's Harbourfront around Sugar Beach, in a soft, detailed low-poly style: a plank boardwalk with a
 // granite edge and street lights, wave benches, a rubber running track looping through a lawn with flowers,
@@ -211,15 +211,15 @@ function tuft() {
   return m;
 }
 
-// The plaza: lawn flush with the park, a round gravel clearing with a campfire in the middle and log seats
-// around it, and soft grass hills outside.
-const PLAZA_X = PLAZA.x, PLAZA_Z = PLAZA.z;
-function plaza() {
+// A campfire spot: a round gravel clearing with a campfire in the middle, log seats around it, and soft grass
+// hills outside, only where `fits` says a whole hill fits. One fills the plaza; another sits in the west of the park.
+let gravelMat: Material | undefined, lawnMat: Material | undefined; // made once, so a second spot doesn't move what comes after it
+function campfire(PLAZA_X: number, PLAZA_Z: number, fits: (x: number, z: number) => boolean) {
   const g = new Group();
   const ring = (n: number, r: number, rx: number, a0: number): Spot[] =>
     Array.from({ length: n }, (_, i) => { const a = a0 + (i / n) * Math.PI * 2; return { x: PLAZA_X + Math.cos(a) * rx, z: PLAZA_Z + Math.sin(a) * r }; });
   const gravel = new Mesh(new CircleGeometry(4.2, 48).rotateX(-Math.PI / 2),
-    lambert({ map: tex('#ddd3c4', 16, [1, 1], specks(['#c8bba8', '#efe7dc', '#b9ab97'], 2500)) }));
+    (gravelMat ??= lambert({ map: tex('#ddd3c4', 16, [1, 1], specks(['#c8bba8', '#efe7dc', '#b9ab97'], 2500)) })));
   gravel.position.set(PLAZA_X, 0.02, PLAZA_Z); // above the sand's fading band
   g.add(gravel);
   // The campfire: a ring of stones, a teepee of logs, and flames that glow without needing lights on.
@@ -236,9 +236,9 @@ function plaza() {
   const logSeats = many(new CylinderGeometry(0.22, 0.22, 1.6, 10).rotateZ(Math.PI / 2), bark, logs);
   logSeats.userData.spots = logs.map((q) => ({ x: q.x, z: q.z }));
   g.add(many(new CylinderGeometry(0.2, 0.2, 1.61, 10).rotateZ(Math.PI / 2), lambert({ color: '#c9a77c' }), logs.map((q) => ({ ...q, s: 1 })))); // pale cut ends
-  // Grass hills around the clearing, only where a whole hill fits inside the plaza.
-  const hills = ring(6, 6.6, 7.2, 0.6).filter((q) => inPlaza(q.x, q.z) && inPlaza(q.x + 2, q.z) && inPlaza(q.x - 2, q.z));
-  const lawn = lambert({ map: tex('#86a466', 12, [1, 1], specks(['#76935a', '#99b47a'], 900)) });
+  // Grass hills around the clearing.
+  const hills = ring(6, 6.6, 7.2, 0.6).filter((q) => fits(q.x, q.z));
+  const lawn = (lawnMat ??= lambert({ map: tex('#86a466', 12, [1, 1], specks(['#76935a', '#99b47a'], 900)) }));
   g.add(many(new SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2).scale(2.6, 0.9, 2.2), lawn, hills.map((q) => ({ ...q, y: 0 }))));
   const blades: Spot[] = [], br = seeded(3);
   for (const m of hills) for (let i = 0; i < 120; i++) {
@@ -381,8 +381,11 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     add(fringe);
   }
 
-  const fire = plaza();
+  // The plaza's campfire, then one in the west of the park, its hills kept clear of the track.
+  const fire = campfire(PLAZA.x, PLAZA.z, (x, z) => inPlaza(x, z) && inPlaza(x + 2, z) && inPlaza(x - 2, z));
   add(fire.g);
+  const west = campfire(FIRES[1].x, FIRES[1].z, (x, z) => insideLoop(x, z) && TRAIL_PATH.every((p) => Math.hypot(p.x - x, p.z - z) > TRAIL_WIDTH / 2 + 3));
+  add(west.g);
 
   // About 30 pink umbrellas in loose rows, two Muskoka chairs under each, facing the lake.
   const umbs: Spot[] = [], chairSpots: Spot[] = [];
@@ -402,18 +405,18 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   const seats = new Group();
   benches.userData.spots = benchSpots;
   chairs.userData.spots = chairSpots;
-  seats.add(benches, chairs, fire.logSeats);
+  seats.add(benches, chairs, fire.logSeats, west.logSeats);
   scene.add(seats);
 
   // Things nobody walks through: circles (x, z, radius) around poles, benches, chairs, logs and the fire.
-  const blockers: { x: number; z: number; r: number }[] = [{ x: PLAZA_X, z: PLAZA_Z, r: 1 }];
+  const blockers: { x: number; z: number; r: number }[] = FIRES.map((f) => ({ ...f, r: 1 }));
   for (const l of lights) blockers.push({ x: l.x, z: l.z, r: 0.25 });
   for (const u of umbs) blockers.push({ x: u.x, z: u.z, r: 0.2 });
   for (const b of benchSpots) for (const dx of [-1.5, -0.5, 0.5, 1.5]) blockers.push({ x: b.x + dx, z: b.z, r: 0.45 });
   for (const c of chairSpots) blockers.push({ x: c.x, z: c.z - 0.05, r: 0.55 }); // the whole chair, arms included
   // The grass hills (2.6 x 2.2 m ovals): one big circle in the middle and a smaller one toward each end.
-  for (const h of fire.hills) blockers.push({ x: h.x, z: h.z, r: 2.1 }, { x: h.x - 1.1, z: h.z, r: 1.5 }, { x: h.x + 1.1, z: h.z, r: 1.5 });
-  for (const l of fire.logs) {
+  for (const h of [...fire.hills, ...west.hills]) blockers.push({ x: h.x, z: h.z, r: 2.1 }, { x: h.x - 1.1, z: h.z, r: 1.5 }, { x: h.x + 1.1, z: h.z, r: 1.5 });
+  for (const l of [...fire.logs, ...west.logs]) {
     const a = l.r!; // the log lies along its local x
     for (const k of [-0.45, 0.45]) blockers.push({ x: l.x + Math.cos(a) * k, z: l.z - Math.sin(a) * k, r: 0.35 });
   }
@@ -455,7 +458,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     const tufts: Spot[] = [], flowers: Spot[] = [];
     while (tufts.length < 5000) {
       const x = rand() * 118 - 59, z = GRASS.minZ + 0.3 + rand() * 47.5;
-      if (onBeach(x, z, rand() * 2) || Math.hypot(x - PLAZA_X, z - PLAZA_Z) < 4.6 || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
+      if (onBeach(x, z, rand() * 2) || FIRES.some((f) => Math.hypot(x - f.x, z - f.z) < 4.6) || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
       tufts.push({ x, z, s: 0.8 + rand() * 0.8, r: rand() * 6 });
       if (tufts.length % 5 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
     }
@@ -525,6 +528,16 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
         grew = true;
       }
       if (grew) treeMesh.instanceMatrix.needsUpdate = true;
+    },
+    // All planted trees as the server has them (on arriving or coming back): any others are gone.
+    setTrees(list: { x: number; z: number; age: number; n: number }[]) {
+      const hidden = new Object3D();
+      hidden.scale.setScalar(0);
+      hidden.updateMatrix();
+      for (const p of planted) treeMesh.setMatrixAt(p.slot, hidden.matrix);
+      treeMesh.instanceMatrix.needsUpdate = true;
+      planted.length = 0;
+      for (const t of list) this.plant(t.x, t.z, t.age, t.n);
     },
     // A tree planted `age` seconds ago. Past MAX_TREES, the oldest one goes.
     plant(x: number, z: number, age: number, n: number) {
