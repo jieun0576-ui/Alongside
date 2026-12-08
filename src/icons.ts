@@ -11,7 +11,5 @@ export const ICONS = {
   boat: svg('<path d="M3 13h18l-3.5 5h-11z"/><path d="M11 13V4l6 9"/><path d="M3 21c2-1.3 4-1.3 6 0s4 1.3 6 0 4-1.3 6 0"/>', 0, -1),
   // a runner
   run: svg('<circle cx="15" cy="4" r="2" fill="#fff"/><path d="M8 9l4-2 3 3 3 2"/><path d="M12 7l-2 6 4 3-1 5"/><path d="M10 13l-2 4H4"/>', 1, 0.5),
-  // someone sitting on a ledge, legs over the edge
-  sit: svg('<circle cx="9" cy="4" r="2" fill="#fff"/><path d="M9 8v6h6v6"/><path d="M9 10l4 2"/><path d="M3 15h8"/>', 3, 1),
   done: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 0, -0.25),
 };

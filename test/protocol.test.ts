@@ -8,7 +8,6 @@ test('accepts a normal move and rounds it', () => {
   assert.deepEqual(parseClient('{"t":"move","x":1.23456,"z":-2,"s":1}'), { t: 'move', x: 1.23, z: -2, s: 1 });
   assert.deepEqual(parseClient('{"t":"move","x":0,"z":3.5,"s":0}'), { t: 'move', x: 0, z: 3.5, s: 0 }); // running trail
   assert.deepEqual(parseClient('{"t":"move","x":0,"z":20,"s":0}'), { t: 'move', x: 0, z: 20, s: 0 }); // grass
-  assert.deepEqual(parseClient('{"t":"move","x":0,"z":-2.5,"s":2}'), { t: 'move', x: 0, z: -2.5, s: 2 }); // on the edge
 });
 
 test('accepts a boat colour and a stone in the lake', () => {
@@ -25,7 +24,7 @@ test('rejects anything a phone should not send', () => {
     '{"t":"move","x":0,"z":52,"s":0}', // past the park, on Queens Quay
     '{"t":"move","x":"0","z":0,"s":0}', // wrong type
     '{"t":"move","x":0,"z":0,"s":3}', // not sit / stand
-    '{"t":"move","x":0,"z":0,"s":2}', // sitting on the water's edge, away from the water
+    '{"t":"move","x":0,"z":-2.5,"s":2}', // sitting on the water's edge is gone
     '{"t":"move","x":0,"z":0}', // missing field
     '{"t":"boat","c":6}', // colour not on the list
     '{"t":"boat","c":1.5}',

@@ -17,7 +17,7 @@ import { hold, sound } from './sounds';
 import { seagulls } from './gulls';
 import { GLASS } from './style';
 import {
-  BOARDWALK, WALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
+  BOARDWALK, BOAT_COLOURS, BOAT_EVERY_MS, CHARACTERS, RUN_PACE, STONE_EVERY_MS, STONE_FLIGHT_MS, pace, STONE_REACH, inLake, trailSpot, type Pose, type Runner,
 } from './protocol';
 
 const renderer = new WebGLRenderer({ antialias: true });
@@ -34,8 +34,6 @@ const camera = new PerspectiveCamera(55, 1, 0.1, 300);
 // body sits on the ground at their feet; the character model inside it arrives once loaded.
 const WALK_SPEED = 1.6; // metres per second, an easy stroll
 const SEAT_Y = 0.45; // lifts a sitting character so they rest on the bench seat
-const EDGE_Z = BOARDWALK.minZ + 0.15; // sitting on the stone edge, feet over the water
-const EDGE_Y = 0.02;
 // run: set while this person is in a run; `at` is when we heard (performance.now() ms).
 type Walker = {
   body: Group; k: number; look?: Look; away: boolean; seated: boolean;
@@ -43,10 +41,9 @@ type Walker = {
   hopUntil?: number; // performance.now() ms: hopping until then
 };
 
-function sit(w: Walker, s: 0 | 1 | 2) {
+function sit(w: Walker, s: 0 | 1) {
   w.seated = s > 0;
-  w.body.position.y = s === 1 ? SEAT_Y : s === 2 ? EDGE_Y : 0;
-  if (s === 2) w.body.position.z = EDGE_Z; // a step past where you can walk, onto the stone
+  w.body.position.y = s ? SEAT_Y : 0;
   if (s) w.body.rotation.y = Math.PI; // facing the lake
 }
 
@@ -367,7 +364,6 @@ const button = (icon: string, label: string) => {
   b.style.cssText = `${GLASS}width:52px;height:52px;padding:0;display:flex;align-items:center;justify-content:center;`;
   return b;
 };
-const sitButton = button(ICONS.sit, 'Sit on the edge');
 const stoneButton = button(ICONS.stone, 'Throw a stone');
 const boatButton = button(ICONS.boat, 'Release a boat');
 // While aiming, a white arrow keeps rising from your head: swipe up here to throw.
@@ -385,8 +381,7 @@ function setAiming(on: boolean) {
   aiming = on;
   stoneButton.innerHTML = aiming ? ICONS.done : ICONS.stone;
   stoneButton.ariaLabel = aiming ? 'Done' : 'Throw a stone';
-  sitButton.style.display = aiming ? 'none' : 'flex'; // 'flex' keeps the icon centred ('' would drop it)
-  boatButton.style.display = aiming ? 'none' : 'flex';
+  boatButton.style.display = aiming ? 'none' : 'flex'; // 'flex' keeps the icon centred ('' would drop it)
   arrow.style.display = aiming ? 'block' : 'none';
   palette.style.display = 'none';
   if (aiming) stones.aim(hand(), me.body.position.x, -8); // start straight out in front of you
@@ -420,12 +415,7 @@ for (const [i, colour] of BOAT_COLOURS.entries()) {
   palette.appendChild(dot);
 }
 boatButton.onclick = () => (palette.style.display = palette.style.display === 'flex' ? 'none' : 'flex');
-// Sit on the stone edge right where you are, feet over the water. Tap the ground to get up.
-sitButton.onclick = () => {
-  setGoal(me, { x: me.body.position.x, z: WALK.minZ, s: 2 });
-  send({ t: 'move', ...me.goal });
-};
-tools.append(sitButton, boatButton, stoneButton); // the boat keeps the middle spot (Hoon's pick)
+tools.append(boatButton, stoneButton);
 document.body.append(palette, tools, arrow);
 
 let nearWater = false;
@@ -433,8 +423,6 @@ function showTools() {
   // No boats or stones during a run; a run that starts mid-aim puts the stone away.
   if (run.running && aiming) setAiming(false);
   const near = !run.running && (aiming || (me.arrived && me.body.position.z <= NEAR_WATER_Z));
-  sitButton.style.opacity = me.goal.s === 2 || aiming ? '0' : '1'; // already sitting there
-  sitButton.style.pointerEvents = me.goal.s === 2 || aiming ? 'none' : '';
   if (near === nearWater) return;
   nearWater = near;
   tools.style.display = near ? 'flex' : 'none';
