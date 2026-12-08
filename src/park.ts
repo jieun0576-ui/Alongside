@@ -119,7 +119,20 @@ function ribbon(a: number, b: number, y: number) {
   g.computeVertexNormals();
   return g;
 }
-const nearTrail = (x: number, z: number, r: number) => TRAIL_PATH.some((p) => Math.hypot(p.x - x, p.z - z) < r);
+// Trail points sorted into 4 m squares, so checking a spot looks only at the few points in the squares around it.
+const CELL = 4;
+const cells = new Map<string, { x: number; z: number }[]>();
+for (const p of TRAIL_PATH) {
+  const k = `${Math.floor(p.x / CELL)},${Math.floor(p.z / CELL)}`;
+  cells.set(k, [...(cells.get(k) ?? []), p]);
+}
+function nearTrail(x: number, z: number, r: number) { // r up to CELL
+  const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    if (cells.get(`${cx + i},${cz + j}`)?.some((p) => Math.hypot(p.x - x, p.z - z) < r)) return true;
+  }
+  return false;
+}
 const onBeach = (x: number, z: number, pad = 0) =>
   x > BEACH.minX - pad && x < BEACH.maxX + pad && z > BEACH.minZ - pad && z < BEACH.maxZ + pad;
 // The plaza: dark stone tucked into the inland east corner of the beach, its curved edge facing the sand.
@@ -171,11 +184,12 @@ function muskoka() {
   const W = '#f7f5f0';
   for (let i = 0; i < 7; i++) {
     const x = -0.3 + i * 0.1, h = 0.85 - Math.abs(i - 3) * 0.05;
-    p.push(bx(0.085, h, 0.025, W, x * 1.05, 0.42 + (h / 2) * Math.cos(0.45), 0.3 + (h / 2) * Math.sin(0.45), 0.45, 0, -x * 0.25));
+    p.push(bx(0.085, h, 0.025, W, x * 1.05, 0.4 + (h / 2) * Math.cos(0.45), 0.3 + (h / 2) * Math.sin(0.45), 0.45, 0, -x * 0.25));
   }
-  for (let i = 0; i < 6; i++) p.push(bx(0.66, 0.025, 0.075, W, 0, 0.42 - i * 0.025, -0.25 + i * 0.1));
+  // The seat slopes back from 0.5 m to 0.4 m, so its middle, where people sit, is at SEAT_Y (0.45 m) like the benches.
+  for (let i = 0; i < 6; i++) p.push(bx(0.66, 0.025, 0.075, W, 0, 0.5 - i * 0.02, -0.25 + i * 0.1));
   for (const x of [-0.42, 0.42]) {
-    p.push(bx(0.15, 0.025, 0.78, W, x, 0.62, -0.08), bx(0.05, 0.62, 0.06, W, x, 0.31, -0.42), bx(0.05, 0.42, 0.06, W, x * 0.85, 0.21, 0.28));
+    p.push(bx(0.15, 0.025, 0.78, W, x, 0.68, -0.08), bx(0.05, 0.68, 0.06, W, x, 0.34, -0.42), bx(0.05, 0.4, 0.06, W, x * 0.85, 0.2, 0.28));
   }
   return bake(p);
 }
@@ -225,7 +239,8 @@ function plaza() {
   pad.position.y = 0.08; // above the sand's bumps
   g.add(pad);
   const jets: Spot[] = [], drops: Spot[] = [], nozzles: Spot[] = [];
-  const inside = (x: number, z: number) => [[0.6, 0], [-0.6, 0], [0, 0.6], [0, -0.6]].every(([dx, dz]) => inPlaza(x + dx, z + dz));
+  // Jets stay at least 1.5 m in from the plaza's edge.
+  const inside = (x: number, z: number) => [[1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5], [1.1, 1.1], [-1.1, 1.1], [1.1, -1.1], [-1.1, -1.1]].every(([dx, dz]) => inPlaza(x + dx, z + dz));
   for (let gx = BEACH.maxX - PLAZA_R - 2; gx < BEACH.maxX + 4; gx += 2.1) {
     for (let gz = BEACH.maxZ - PLAZA_R + 1; gz < BEACH.maxZ + 6; gz += 2.1) {
       const x = gx + (pr() - 0.5) * 0.8, z = gz + (pr() - 0.5) * 0.8;
@@ -416,14 +431,14 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   tall.forEach(place);
 
   // 6B short lawn with flowers: curved grass tufts and small white, yellow and pink flowers.
-  // shortcut: about 1.5 tufts per square metre, spread over the whole lawn; the lawn texture carries the rest.
+  // shortcut: about one tuft per square metre, spread over the whole lawn; the lawn texture carries the rest.
   {
     const tufts: Spot[] = [], flowers: Spot[] = [];
-    while (tufts.length < 7000) {
+    while (tufts.length < 5000) {
       const x = rand() * 118 - 59, z = GRASS.minZ + 0.3 + rand() * 47.5;
       if (onBeach(x, z, rand() * 2) || inPlaza(x, z) || nearTrail(x, z, 1.7)) continue; // thinning out by the sand
-      tufts.push({ x, z, s: 0.7 + rand() * 0.7, r: rand() * 6 });
-      if (tufts.length % 7 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
+      tufts.push({ x, z, s: 0.8 + rand() * 0.8, r: rand() * 6 });
+      if (tufts.length % 5 === 0) flowers.push({ x: x + 0.1, y: 0.05, z, s: 0.8 + rand() * 0.5 });
     }
     const greens = ['#6f8f4f', '#88a862', '#7a9460', '#9ab874'].map((c) => new Color(c));
     add(many(tuft(), lambert({ color: '#ffffff', side: DoubleSide }), tufts, (i) => greens[i % 4]));
