@@ -1,6 +1,6 @@
 import {
   BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DodecahedronGeometry, DoubleSide,
-  ExtrudeGeometry, Float32BufferAttribute, Group, IcosahedronGeometry, InstancedMesh, Mesh, MeshBasicMaterial,
+  ExtrudeGeometry, Float32BufferAttribute, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh, Mesh, MeshBasicMaterial,
   MeshLambertMaterial, Object3D, PlaneGeometry, RepeatWrapping, SRGBColorSpace, Shape, SphereGeometry,
   type Material, type Scene,
 } from 'three';
@@ -392,8 +392,7 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
       for (const side of [-0.6, 0.6]) chairSpots.push({ x: x + side, z: z + 0.3, r: (rand() - 0.5) * 0.5 });
     }
   }
-  const umbMesh = new InstancedMesh(umbrella(), baked, umbs.length);
-  add(umbMesh);
+  add(many(umbrella(), baked, umbs));
   const chairs = many(muskoka(), baked, chairSpots);
 
   // Benches and chairs are where people sit: a tap on one sits you there.
@@ -410,25 +409,20 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
     if (onBeach(x, z, 2) || inPlaza(x, z) || nearTrail(x, z, 3.2) || trees.some((t) => Math.hypot(t.x - x, t.z - z) < 3)) continue;
     trees.push({ x, z, s: 0.85 + rand() * 0.4, r: rand() * Math.PI * 2, now: 1 });
   }
-  const treeMesh = new InstancedMesh(maple(), baked, trees.length);
+  // Trees between the camera and you fade to see-through (they keep their size), so they never hide you.
+  // Each tree has its own `fade`, read by the material to scale its alpha.
+  const fade = new InstancedBufferAttribute(new Float32Array(trees.length).fill(1), 1);
+  const treeGeo = maple();
+  treeGeo.setAttribute('fade', fade);
+  const treeMat = lambert({ vertexColors: true, transparent: true });
+  treeMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('void main() {', 'attribute float fade;\nvarying float vFade;\nvoid main() {\n  vFade = fade;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('void main() {', 'varying float vFade;\nvoid main() {')
+      .replace('#include <opaque_fragment>', 'diffuseColor.a *= vFade;\n#include <opaque_fragment>');
+  };
+  const treeMesh = many(treeGeo, treeMat, trees.map((t) => ({ x: t.x, z: t.z, s: t.s, r: t.r })));
   add(treeMesh);
-  // Tall things (trees and umbrellas) between the camera and you sink into the ground, so they never hide you.
-  const tall = [
-    { mesh: treeMesh, spots: trees },
-    { mesh: umbMesh, spots: umbs.map((u) => ({ x: u.x, z: u.z, s: 1, r: u.r ?? 0, now: 1 })) },
-  ];
-  const o = new Object3D();
-  function place(t: (typeof tall)[number]) {
-    t.spots.forEach((p, i) => {
-      o.position.set(p.x, 0, p.z);
-      o.rotation.set(0, p.r, 0);
-      o.scale.setScalar(p.s * p.now);
-      o.updateMatrix();
-      t.mesh.setMatrixAt(i, o.matrix);
-    });
-    t.mesh.instanceMatrix.needsUpdate = true;
-  }
-  tall.forEach(place);
 
   // 6B short lawn with flowers: curved grass tufts and small white, yellow and pink flowers.
   // shortcut: about one tuft per square metre, spread over the whole lawn; the lawn texture carries the rest.
@@ -481,16 +475,15 @@ export function buildPark(scene: Scene, boardwalk: Mesh, grass: Mesh) {
   return {
     seats,
     update(at: { x: number; z: number }, dt: number) {
-      for (const t of tall) {
-        let moved = false;
-        for (const p of t.spots) {
-          const goal = p.z > at.z - 1 && p.z < at.z + 11 && Math.abs(p.x - at.x) < 3.5 ? 0 : 1;
-          if (p.now === goal) continue;
-          p.now = goal > p.now ? Math.min(1, p.now + dt * 3) : Math.max(0, p.now - dt * 3);
-          moved = true;
-        }
-        if (moved) place(t);
-      }
+      let changed = false;
+      trees.forEach((t, i) => {
+        const goal = t.z > at.z - 1 && t.z < at.z + 11 && Math.abs(t.x - at.x) < 3.5 ? 0.25 : 1;
+        if (t.now === goal) return;
+        t.now = goal > t.now ? Math.min(goal, t.now + dt * 3) : Math.max(goal, t.now - dt * 3);
+        fade.setX(i, t.now);
+        changed = true;
+      });
+      if (changed) fade.needsUpdate = true;
     },
   };
 }
