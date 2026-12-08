@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cooled, effort, pace, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
+import { boatHit, boatSpot, cooled, effort, pace, parseClient, spend, trailSpot, type Budget } from '../src/protocol.ts';
 
 test('accepts a normal move and rounds it', () => {
   assert.deepEqual(parseClient('{"t":"move","x":1.23456,"z":-2,"s":1}'), { t: 'move', x: 1.23, z: -2, s: 1 });
@@ -106,4 +106,15 @@ test('the trail goes back and forth inside the walkable strip', () => {
 test('accepts a character choice', () => {
   assert.deepEqual(parseClient('{"t":"look","k":0}'), { t: 'look', k: 0 });
   assert.deepEqual(parseClient('{"t":"look","k":4,"name":"x"}'), { t: 'look', k: 4 });
+});
+
+test('a stone hits the nearest boat where it will be on landing, and misses past reach', () => {
+  const boats = [{ x: 0, born: 0 }, { x: 0, born: 20_000 }];
+  const at = boatSpot(0, 60); // the older boat, 60 s out
+  assert.equal(boatHit(boats, at.x, at.z, 60_000), boats[0]);
+  assert.equal(boatHit(boats, at.x + 0.5, at.z, 60_000), boats[0]);
+  assert.equal(boatHit(boats, at.x + 2, at.z, 60_000), undefined);
+  const young = boatSpot(0, 40);
+  assert.equal(boatHit(boats, young.x, young.z, 60_000), boats[1]);
+  assert.equal(boatHit([{ x: 0, born: 0, f: 1 as const }], at.x, at.z, 60_000), undefined); // already a flower
 });
